@@ -7,10 +7,17 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from droid.camera_utils.camera_readers.zed_camera import gather_zed_cameras
 from droid.camera_utils.info import get_camera_type
+from .latest_frame import LatestFrame
 
 
 class MultiCameraWrapper:
     def __init__(self, camera_kwargs={}, camera_serials=None, wrist_camera_serial=None, camera_views=None):
+        self._latest = None
+        self._buffer_settings = None
+        self._processor = None
+        self._executor = None
+        self._recording = False
+        self._calibrating = False
         # ZED enumeration probes USB devices and can collide with another
         # process opening a different camera. Serialize discovery + initialization.
         lock_path = os.path.join(tempfile.gettempdir(), f"droid-zed-init-{os.getuid()}.lock")
@@ -50,6 +57,8 @@ class MultiCameraWrapper:
             cam.disable_advanced_calibration()
 
     def set_calibration_mode(self, cam_id):
+        self._stop_buffer()
+        self._calibrating = True
         # If High Res Calibration, Only One Can Run #
         close_all = any([cam.high_res_calibration for cam in self.camera_dict.values()])
 
@@ -61,6 +70,8 @@ class MultiCameraWrapper:
         self.camera_dict[cam_id].set_calibration_mode()
 
     def set_trajectory_mode(self):
+        self._stop_buffer()
+        self._calibrating = False
         # If High Res Calibration, Close All #
         close_all = any(
             [cam.high_res_calibration and cam.current_mode == "calibration" for cam in self.camera_dict.values()]
@@ -76,6 +87,8 @@ class MultiCameraWrapper:
 
     ### Data Storing Functions ###
     def start_recording(self, recording_folderpath):
+        self._stop_buffer()
+        self._recording = True
         subdir = os.path.join(recording_folderpath, "SVO")
         if not os.path.isdir(subdir):
             os.makedirs(subdir)
@@ -84,11 +97,45 @@ class MultiCameraWrapper:
             cam.start_recording(filepath)
 
     def stop_recording(self):
+        self._recording = False
         for cam in self.camera_dict.values():
             cam.stop_recording()
 
     ### Basic Camera Functions ###
+    def configure_buffer(self, processor=None, *, fps=30, max_age_ms=250, timeout=10):
+        self._stop_buffer()
+        self._processor = processor
+        self._buffer_settings = dict(fps=fps, max_age_ms=max_age_ms, timeout=timeout)
+
+    def _stop_buffer(self):
+        if self._latest is not None:
+            self._latest.close()
+            self._latest = None
+
+    def stop_background_reading(self):
+        self._stop_buffer()
+
+    def _slot(self):
+        if self._latest is None:
+            self._latest = LatestFrame(self._read_prepared, **self._buffer_settings)
+        return self._latest
+
+    def require_fresh(self, after_ms):
+        if self._buffer_settings is not None:
+            self._slot().require_fresh(after_ms)
+
+    def _read_prepared(self):
+        data, stamps = self._read_cameras_blocking()
+        if self._processor is not None:
+            data = self._processor(data)
+        return data, stamps
+
     def read_cameras(self):
+        if self._buffer_settings is not None and not self._recording and not self._calibrating and self.camera_dict:
+            return self._slot().get()
+        return self._read_cameras_blocking()
+
+    def _read_cameras_blocking(self):
         full_obs_dict = defaultdict(dict)
         full_timestamp_dict = {}
 
@@ -107,16 +154,21 @@ class MultiCameraWrapper:
             def _read(cam_id):
                 return cam_id, self.camera_dict[cam_id].read_camera()
 
-            with ThreadPoolExecutor(max_workers=len(running_cam_ids)) as executor:
-                futures = {executor.submit(_read, cam_id): cam_id for cam_id in running_cam_ids}
-                for future in as_completed(futures):
-                    cam_id, (data_dict, timestamp_dict) = future.result()
-                    for key in data_dict:
-                        full_obs_dict[key].update(data_dict[key])
-                    full_timestamp_dict.update(timestamp_dict)
+            if self._executor is None:
+                self._executor = ThreadPoolExecutor(max_workers=len(self.camera_dict), thread_name_prefix='camera-read')
+            futures = {self._executor.submit(_read, cam_id): cam_id for cam_id in running_cam_ids}
+            for future in as_completed(futures):
+                cam_id, (data_dict, timestamp_dict) = future.result()
+                for key in data_dict:
+                    full_obs_dict[key].update(data_dict[key])
+                full_timestamp_dict.update(timestamp_dict)
 
         return full_obs_dict, full_timestamp_dict
 
     def disable_cameras(self):
+        self._stop_buffer()
+        if self._executor is not None:
+            self._executor.shutdown(wait=True)
+            self._executor = None
         for camera in self.camera_dict.values():
             camera.disable_camera()
