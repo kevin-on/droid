@@ -240,7 +240,9 @@ class ZedCamera:
                 for eye in self.views:
                     mat = self._left_img if eye == 'left' else self._right_img
                     view = sl.VIEW.LEFT if eye == 'left' else sl.VIEW.RIGHT
-                    self._cam.retrieve_image(mat, view, resolution=self.zed_resolution)
+                    status = self._cam.retrieve_image(mat, view, resolution=self.zed_resolution)
+                    if status != sl.ERROR_CODE.SUCCESS:
+                        raise RuntimeError(f"Camera {self.serial_number} {eye} retrieve failed: {status}")
                     data_dict["image"][self.serial_number + '_' + eye] = self._process_frame(mat)
         if self.depth:
         	self._cam.retrieve_measure(self._left_depth, sl.MEASURE.DEPTH, resolution=self.zed_resolution)
