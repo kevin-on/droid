@@ -3,7 +3,7 @@ import fcntl
 import tempfile
 import random
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait
 
 from droid.camera_utils.camera_readers.zed_camera import gather_zed_cameras
 from droid.camera_utils.info import get_camera_type
@@ -18,6 +18,11 @@ class MultiCameraWrapper:
         self._executor = None
         self._recording = False
         self._calibrating = False
+        # Policy views also select the physical devices. An explicit serial list
+        # remains an allowlist (and may omit virtual/blank cameras).
+        if camera_views is not None:
+            camera_serials = (list(camera_views) if camera_serials is None else
+                              [str(serial) for serial in camera_serials if str(serial) in camera_views])
         # ZED enumeration probes USB devices and can collide with another
         # process opening a different camera. Serialize discovery + initialization.
         lock_path = os.path.join(tempfile.gettempdir(), f"droid-zed-init-{os.getuid()}.lock")
@@ -157,11 +162,18 @@ class MultiCameraWrapper:
             if self._executor is None:
                 self._executor = ThreadPoolExecutor(max_workers=len(self.camera_dict), thread_name_prefix='camera-read')
             futures = {self._executor.submit(_read, cam_id): cam_id for cam_id in running_cam_ids}
-            for future in as_completed(futures):
-                cam_id, (data_dict, timestamp_dict) = future.result()
-                for key in data_dict:
-                    full_obs_dict[key].update(data_dict[key])
-                full_timestamp_dict.update(timestamp_dict)
+            try:
+                for future in as_completed(futures):
+                    cam_id, (data_dict, timestamp_dict) = future.result()
+                    for key in data_dict:
+                        full_obs_dict[key].update(data_dict[key])
+                    full_timestamp_dict.update(timestamp_dict)
+            finally:
+                # Joining the producer must imply every SDK read has finished,
+                # even if one camera failed while another was still in grab().
+                # A stuck read keeps the producer alive, so close() times out
+                # without allowing a concurrent camera mode change or release.
+                wait(futures)
 
         return full_obs_dict, full_timestamp_dict
 
