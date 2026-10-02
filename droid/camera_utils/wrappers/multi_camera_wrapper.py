@@ -10,7 +10,7 @@ from droid.camera_utils.info import get_camera_type
 
 
 class MultiCameraWrapper:
-    def __init__(self, camera_kwargs={}, camera_serials=None, wrist_camera_serial=None):
+    def __init__(self, camera_kwargs={}, camera_serials=None, wrist_camera_serial=None, camera_views=None):
         # ZED enumeration probes USB devices and can collide with another
         # process opening a different camera. Serialize discovery + initialization.
         lock_path = os.path.join(tempfile.gettempdir(), f"droid-zed-init-{os.getuid()}.lock")
@@ -29,6 +29,9 @@ class MultiCameraWrapper:
                 if curr_cam_kwargs is None:
                     # EXPO-FT calls the side-camera settings "static_camera".
                     curr_cam_kwargs = camera_kwargs.get("static_camera", {}) if cam_type == "varied_camera" else {}
+                curr_cam_kwargs = dict(curr_cam_kwargs)
+                if camera_views is not None:
+                    curr_cam_kwargs['views'] = camera_views[cam_id]
                 self.camera_dict[cam_id].set_reading_parameters(**curr_cam_kwargs)
 
             # Launch Camera #

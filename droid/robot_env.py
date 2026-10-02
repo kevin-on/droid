@@ -30,6 +30,7 @@ class RobotEnv(gym.Env):
         camera_serials=None,
         wrist_camera_serial=hand_camera_id,
         blank_camera_serials=(),
+        camera_views=None,
     ):
         # Initialize Gym Environment
         super().__init__()
@@ -86,7 +87,7 @@ class RobotEnv(gym.Env):
             self._robot = ServerInterface(ip_address=robot_server_ip, port=server_port, launch=launch_controller)
 
         # Create Cameras
-        self.camera_reader = MultiCameraWrapper(camera_kwargs, real_camera_serials, self.hand_camera_id)
+        self.camera_reader = MultiCameraWrapper(camera_kwargs, real_camera_serials, self.hand_camera_id, camera_views=camera_views)
         self.calibration_dict = load_calibration_info()
         self.camera_type_dict = (camera_type_dict if camera_serials is None else
                                  {serial: 0 if serial == self.hand_camera_id else 1 for serial in camera_serials})
