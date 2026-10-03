@@ -257,6 +257,9 @@ class ZedCamera:
         # 		self.serial_number + '_left': self._left_pointcloud.get_data().copy(),
         # 		self.serial_number + '_right': self._right_pointcloud.get_data().copy()}
 
+        # Complete read (retrieve/copy/colour conversion included), distinct
+        # from _read_end above, which marks only the end of grab().
+        timestamp_dict[self.serial_number + "_read_return"] = time_ms()
         return data_dict, timestamp_dict
 
     def disable_camera(self):
