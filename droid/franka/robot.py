@@ -122,16 +122,25 @@ class FrankaRobot:
         # arm, gripper, or pre-existing controller is selected for termination.
         while self._controller_processes:
             process = self._controller_processes[-1]
-            if process.poll() is None:
-                subprocess.run(
-                    ["sudo", "-S", "kill", "-TERM", "--", f"-{process.pid}"],
-                    input=sudo_password + "\n", text=True, check=True, timeout=10,
-                )
-                deadline = time.monotonic() + 10
-                while process.poll() is None:
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError(f"Controller process group {process.pid} did not stop")
-                    gevent.sleep(0.05)
+            deadline = time.monotonic() + 10
+            terminated = False
+            while True:
+                process.poll()  # Reap the launcher; its children may still be running.
+                try:
+                    os.killpg(process.pid, 0)
+                except ProcessLookupError:
+                    break
+                except PermissionError:
+                    pass  # A live controller group may belong to root.
+                if not terminated:
+                    subprocess.run(
+                        ["sudo", "-S", "kill", "-TERM", "--", f"-{process.pid}"],
+                        input=sudo_password + "\n", text=True, check=True, timeout=10,
+                    )
+                    terminated = True
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"Controller process group {process.pid} did not stop")
+                gevent.sleep(0.05)
             self._controller_processes.pop()
         self._server_launched = False
 
@@ -153,8 +162,10 @@ class FrankaRobot:
             pos = torch.Tensor(command[:3])
             quat = torch.Tensor(euler_to_quat(command[3:6]))
             curr_joints = self._robot.get_joint_positions()
-            desired_joints = self._robot.solve_inverse_kinematics(pos, quat, curr_joints)
-            self.update_joints(desired_joints, velocity=False, blocking=True)
+            desired_joints, success = self._robot.solve_inverse_kinematics(pos, quat, curr_joints)
+            if not success:
+                raise RuntimeError("Inverse kinematics failed for requested Cartesian pose")
+            self.update_joints(desired_joints.tolist(), velocity=False, blocking=True)
         else:
             if not velocity:
                 curr_pose = self.get_ee_pose()

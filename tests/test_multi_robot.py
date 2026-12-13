@@ -7,8 +7,10 @@ import io
 import os
 from pathlib import Path
 import runpy
+import signal
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -45,6 +47,7 @@ def hardware():
             self.command, self.options = command, kwargs
             self.stdin = io.StringIO()
             self.returncode = None
+            self.group_alive = True
             processes.append(self)
 
         def poll(self):
@@ -55,7 +58,15 @@ def hardware():
         assert kwargs["check"]
         kills.append(command[-1])
         pid = -int(command[-1])
-        next(process for process in processes if process.pid == pid).returncode = 0
+        process = next(process for process in processes if process.pid == pid)
+        process.returncode = 0
+        process.group_alive = False
+
+    def probe_group(pid, sig):
+        assert sig == 0
+        if not next(process for process in processes if process.pid == pid).group_alive:
+            raise ProcessLookupError
+        raise PermissionError  # The real controllers run as root.
 
     def open_log(path, mode):
         assert mode == "ab"
@@ -67,7 +78,7 @@ def hardware():
         return SimpleNamespace(metadata=SimpleNamespace(max_width=0.085))
 
     namespace = dict(
-        os=os, sys=sys, DEFAULT_CONTROL=DEFAULT_CONTROL, subprocess=SimpleNamespace(Popen=Process, PIPE=subprocess.PIPE, STDOUT=subprocess.STDOUT, run=kill),
+        os=SimpleNamespace(path=os.path, killpg=probe_group), sys=sys, DEFAULT_CONTROL=DEFAULT_CONTROL, subprocess=SimpleNamespace(Popen=Process, PIPE=subprocess.PIPE, STDOUT=subprocess.STDOUT, run=kill),
         time=SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]),
         gevent=SimpleNamespace(sleep=sleep), open=open_log, sudo_password="test-credential",
         RobotInterface=interface, GripperInterface=interface, RobotIKSolver=lambda **kwargs: kwargs, np=np,
@@ -133,7 +144,7 @@ def test_early_launcher_exit_reports_log_and_stops_sibling(hardware):
     robot = h.cls()
     with pytest.raises(RuntimeError, match="/tmp/droid_robot_50051.log"):
         robot.launch_controller()
-    assert h.kills == ["-101"]
+    assert h.kills == ["-101", "-100"]
     assert not robot._controller_processes
 
 
@@ -153,6 +164,92 @@ def test_stop_failure_keeps_ownership_for_retry(hardware):
     h.namespace["subprocess"].run = original
     robot.kill_controller()
     assert h.kills == ["-101", "-100"]
+
+
+def test_stop_timeout_keeps_owned_group_for_retry(hardware):
+    h = hardware
+    robot = h.cls()
+    robot.launch_controller()
+    original = h.namespace["subprocess"].run
+    signals = []
+    h.namespace["subprocess"].run = lambda command, **kwargs: signals.append(command[-1])
+    with pytest.raises(TimeoutError, match="101 did not stop"):
+        robot.kill_controller()
+    assert signals == ["-101"]
+    assert len(robot._controller_processes) == 2
+    h.namespace["subprocess"].run = original
+    robot.kill_controller()
+    assert h.kills == ["-101", "-100"]
+
+
+def test_stop_exited_launcher_waits_for_owned_child_only(hardware):
+    child_code = (
+        "import signal, time\n"
+        "def stop(*args):\n"
+        "    time.sleep(0.2)\n"
+        "    raise SystemExit\n"
+        "signal.signal(signal.SIGTERM, stop)\n"
+        "print('ready', flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    launcher_code = (
+        "import subprocess, sys\n"
+        f"child = subprocess.Popen([sys.executable, '-c', {child_code!r}], stdout=subprocess.PIPE, text=True)\n"
+        "assert child.stdout.readline().strip() == 'ready'\n"
+        "print(child.pid, flush=True)\n"
+    )
+    launcher = subprocess.Popen([sys.executable, "-c", launcher_code],
+                                stdout=subprocess.PIPE, text=True, start_new_session=True)
+    unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                 start_new_session=True)
+    signals = []
+
+    def terminate(command, **kwargs):
+        assert command[:5] == ["sudo", "-S", "kill", "-TERM", "--"]
+        pgid = -int(command[-1])
+        signals.append(pgid)
+        os.killpg(pgid, signal.SIGTERM)
+
+    hardware.namespace.update(os=os, time=time, gevent=SimpleNamespace(sleep=time.sleep),
+                              subprocess=SimpleNamespace(run=terminate))
+    robot = hardware.cls()
+    robot._controller_processes = [launcher]
+    robot._server_launched = True
+    try:
+        child_pid = int(launcher.stdout.readline())
+        launcher.wait(timeout=5)
+        assert os.getpgid(child_pid) == launcher.pid
+        started = time.monotonic()
+        robot.kill_controller()
+        assert time.monotonic() - started >= 0.15
+        assert signals == [launcher.pid]
+        assert not robot._controller_processes
+        assert not robot._server_launched
+        with pytest.raises(ProcessLookupError):
+            os.killpg(launcher.pid, 0)
+        assert unrelated.poll() is None
+    finally:
+        try:
+            os.killpg(launcher.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        launcher.wait(timeout=5)
+        launcher.stdout.close()
+        unrelated.terminate()
+        unrelated.wait(timeout=5)
+
+
+def test_stop_already_gone_owned_group(hardware):
+    launcher = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+    launcher.wait(timeout=5)
+    hardware.namespace["os"] = os
+    robot = hardware.cls()
+    robot._controller_processes = [launcher]
+    robot._server_launched = True
+    robot.kill_controller()
+    assert not hardware.kills
+    assert not robot._controller_processes
+    assert not robot._server_launched
 
 
 def test_retry_and_missing_gripper_metadata_keep_heartbeat_alive(hardware):

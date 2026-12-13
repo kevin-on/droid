@@ -56,7 +56,7 @@ def test_launches_use_shared_configs_and_session_owned_native_processes(tmp_path
     run = definition("run", namespace)
     with pytest.raises(CommandsBuilt):
         run()
-    assert (state / "native").readlink() == tmp_path / "build"
+    assert Path(os.readlink(state / "native")) == tmp_path / "build"
     for i, robot in enumerate(robots):
         arm = commands[f"arm{i}"]
         assert arm[:4] == ["/environment/bin/python", "/environment/bin/launch_robot.py",
@@ -65,7 +65,7 @@ def test_launches_use_shared_configs_and_session_owned_native_processes(tmp_path
         assert f"port={robot['robot_port']}" in arm
         assert f"server_exec={state}/r{i}-run_server" in arm
         assert f"robot_client.executable_cfg.exec={state}/r{i}-franka_panda_client" in arm
-        assert (state / f"r{i}-run_server").readlink() == namespace["script"]
+        assert Path(os.readlink(state / f"r{i}-run_server")) == namespace["script"]
         assert f"gripper.comport={robot['gripper_device']}" in commands[f"gripper{i}"]
         rpc = commands[f"droid{i}"]
         assert rpc[-2] == str(robot["robot_server_port"])
