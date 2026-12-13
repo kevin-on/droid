@@ -1,81 +1,107 @@
 # EXPO-FT multi-robot integration
 
-This fork combines the existing NUC DROID changes (imported in `cff22c2`) with
-EXPO-FT's per-robot routing. It is based on pd-perry/droid `076cecd2`.
-Deploy it as a separate checkout; the active shared NUC checkout is
-`/home/iliad/khhung/expoft`. Installing this fork does not update that installation.
+This fork contains the workstation camera code and the NUC robot server.
+Use the same checkout revision on both machines. Each machine keeps its own
+Python environment and hardware access.
 
-## Routing
+## Shared robot configuration
 
-The current workstation/NUC mapping is:
+EXPO's `configs/robots/robot-0.json` and `robot-1.json` define each robot.
+Use the same JSON on the workstation and NUC. The NUC server reads these fields.
 
-| Arm IP | ZeroRPC | Polymetis arm | Polymetis gripper | Gripper FTDI serial |
-|---|---|---|---|---|
-| 172.16.0.2 | 4242 | 50053 | 50054 | DA6UJOT5 |
-| 172.16.0.3 | 4243 | 50051 | 50052 | DA6UJXZ9 |
+| Field | Purpose |
+|---|---|
+| `robot_server_port` | ZeroRPC listening port |
+| `robot_ip` | Franka control-box IP |
+| `robot_port` | Polymetis arm port |
+| `gripper_port` | Polymetis gripper port |
+| `gripper_device` | Stable gripper serial device path |
+| `control_profile` | Existing `ronpo` or `khhung` control tuning |
 
-On the NUC, the launcher scripts retain
-`/home/iliad/Utilities/miniconda3` and its `expoft` environment. The following is
-a reference command for an explicitly scheduled deployment, run from the new
-checkout after activating that environment:
+The workstation also reads `robot_server_ip`, camera serials, capture settings,
+reset joints, bounds and SpaceMouse configuration from this JSON. The NUC
+ignores those workstation fields. EXPO passes the workstation settings into
+`RobotEnv`; it does not send `control_profile` to the workstation environment.
+
+Activate the intended Python environment and install this checkout there.
+Then start the NUC server with the shared configuration.
 
 ```bash
-python scripts/server/run_server.py \
-  --zerorpc-port 4242 --robot-ip 172.16.0.2 --robot-port 50053 \
-  --gripper-port 50054 \
-  --gripper-comport /dev/serial/by-id/usb-FTDI_USB_TO_RS-485_DA6UJOT5-if00-port0
+python -m pip install --no-deps -e /path/to/droid
+bash /path/to/droid/scripts/server/launch_server.sh \
+  --robot-config /path/to/expo-ft/configs/robots/robot-0.json
 ```
 
-The second arm uses the second row of the table and the corresponding full FTDI
-path. `--port` aliases `--zerorpc-port`; `--gripper-device` aliases
-`--gripper-comport`. The existing positional constructor order is preserved:
-`FrankaRobot(robot_ip, robot_port, gripper_comport, gripper_port)`.
-`gripper_device` is also accepted as a keyword.
+`DROID_PYTHON` can select an absolute Python path instead of the active
+`python`. The current NUC environment is `/home/iliad/kevin/envs/droid/bin/python`.
+Its `launch_robot.py` and `launch_gripper.py` entry points are installed in the
+same `bin` directory. Child launchers use the server's Python interpreter,
+including when launched through sudo. They do not activate another Conda environment.
 
-Creating the ZeroRPC server is inert. Creating a remote `RobotEnv` normally
-launches controllers. `launch_controller=False` attaches to **both** existing
-Polymetis servers at the configured arm and gripper ports; it does not start a
-missing gripper server. This attachment initializes interfaces without a reset.
+`DROID_SUDO_PASSWORD` is local environment configuration when sudo requires a
+password. It is sent through stdin. Keep it out of robot JSON and Git.
+The server can also use an existing local sudo policy. No password is needed
+for `launch_controller=False` attachment.
 
-Each `FrankaRobot` tracks the process groups it starts. Restart/cleanup sends
-TERM only to those groups. There is no process-name, port, or device-based kill.
-An externally owned controller must be reused explicitly or stopped by its owner.
-Launcher failure cleans up the other owned launcher, and a failed stop retains
-ownership for a later retry. Normal server unwinding cleans up owned controllers.
+Existing explicit CLI arguments remain available and override JSON values.
+`--port` aliases `--zerorpc-port`, and `--gripper-device` aliases
+`--gripper-comport`. Without a JSON, the previous standalone routing defaults
+and `khhung` profile remain available.
 
-Per-port logs (`/tmp/droid_robot_PORT.log`, `/tmp/droid_gripper_PORT.log`),
-cooperative startup waits, connection/gripper-metadata retries and the 30-second
-ZeroRPC heartbeat are preserved. So are the NUC's 30 Hz environment/IK settings,
-gripper speed/force and move-time tuning. The configured frequency does not
-establish achievable two-arm performance. NUC sudo authentication remains local
-configuration; no credential is committed.
+## Control profiles and process ownership
 
-## Workstation camera and RPC selection
+The profiles preserve the existing control values.
 
-`RobotEnv` accepts `robot_server_ip`, `robot_server_port`, `launch_controller`,
-`camera_serials`, `wrist_camera_serial` and `camera_kwargs`. The previous
-`server_port` name remains supported; conflicting nondefault aliases fail.
+| Profile | IK frequency | Maximum move time | Gripper speed | Gripper force |
+|---|---|---|---|---|
+| `ronpo` | 15 Hz | 4 s | 0.05 | 0.1 |
+| `khhung` | 30 Hz | 10 s | 0.1 | 70.0 |
 
-Each rollout must select a disjoint camera list that includes its own wrist.
-Serials are normalized to strings. Missing selected cameras fail before any ZED
-wrapper is constructed. Wrist classification, metadata and wrist calibration
-use that environment's wrist serial, rather than the global wrist assignment.
-Side settings accept DROID's `varied_camera` and EXPO-FT's `static_camera`
-fallback; the canonical DROID key takes precedence.
+The EXPO robot JSONs select `ronpo` to match the existing NUC configuration.
+The workstation `RobotEnv` default remains 30 Hz and EXPO's task configuration
+continues to set the rollout frequency. These values are separate from
+Polymetis's 1 kHz torque loop.
 
-Robot 0 currently uses wrist `15577469` and side `38651013`. Robot 1's camera
-assignment is pending installation. Camera setup, per-arm reset joints, bounds
-and SpaceMouse assignment must be supplied before a real rollout.
+Starting the ZeroRPC server does not start robot controllers. A remote
+`RobotEnv` normally starts them. `launch_controller=False` attaches to the
+existing arm and gripper servers without resetting the robot.
+
+Each `FrankaRobot` stops only the process groups it started. Externally started
+controllers can be reused through attachment. The per-port output files,
+cooperative startup waits, connection retries and 30-second ZeroRPC heartbeat
+remain in place.
+
+## Camera observations
+
+Each environment selects its own camera serials, wrist camera and image views.
+Capture resolution and FPS are configured per camera role. Missing selected
+cameras fail before any device wrapper opens. Temporary blank cameras are no
+longer supported.
+
+`camera_views` selects the physical cameras and eyes required by the policy.
+Background capture keeps the latest frame and enforces freshness after reset.
+Recording and calibration stop and drain background reads before changing
+camera mode. Cube snapshots copy fresh frames from the existing producer.
+They do not open another camera or modify the policy's freshness requirement.
+
+`varied_camera` is the DROID side-camera key. The `static_camera` alias remains
+supported for existing EXPO task configurations.
+
+The legacy DROID application can still obtain its machine settings through
+`DROID_NUC_IP`, `DROID_ROBOT_IP`, `DROID_WORKSTATION_IP`, `DROID_ROBOT_SERIAL`,
+`DROID_WRIST_CAMERA_SERIAL`, `DROID_SIDE_CAMERA_SERIAL` and
+`DROID_SECOND_SIDE_CAMERA_SERIAL`. These variables are unnecessary for EXPO
+fields supplied explicitly through the robot JSON.
 
 ## Hardware-free tests
 
-In a separate Python 3.11 environment with `pytest` and `numpy`, run:
+Run the tests in an environment containing `pytest` and `numpy`.
 
 ```bash
 python -m pytest -q tests
 ```
 
-Tests execute the real definitions with RPC, SDK, process and device operations
-replaced. They check two-arm routing, camera selection/calibration, old/new
-arguments, attach mode, retries, heartbeat and process cleanup failures.
-They do not open devices, invoke sudo, start controllers or validate robot motion.
+The tests replace RPC, SDK, robot and process operations. They cover shared
+configuration, controller ownership, existing control profiles, camera
+selection, freshness, snapshot copying and recording transitions. Launcher
+checks use fake executables and temporary files.

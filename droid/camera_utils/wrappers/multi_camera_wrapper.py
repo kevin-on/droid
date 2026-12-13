@@ -19,7 +19,7 @@ class MultiCameraWrapper:
         self._recording = False
         self._calibrating = False
         # Policy views also select the physical devices. An explicit serial list
-        # remains an allowlist (and may omit virtual/blank cameras).
+        # remains an allowlist.
         if camera_views is not None:
             camera_serials = (list(camera_views) if camera_serials is None else
                               [str(serial) for serial in camera_serials if str(serial) in camera_views])
@@ -139,6 +139,27 @@ class MultiCameraWrapper:
         if self._buffer_settings is not None and not self._recording and not self._calibrating and self.camera_dict:
             return self._slot().get()
         return self._read_cameras_blocking()
+
+    def start_background_reading(self):
+        """Prime the configured producer during opt-in client setup, not Capture."""
+        if self._buffer_settings is None or self._recording or self._calibrating or not self.camera_dict:
+            raise RuntimeError('Buffered camera capture is unavailable')
+        self._slot().start()
+
+    def snapshot(self, camera_id, *, after_ms, timeout=3):
+        """Copy a raw frame from an already running buffer, without SDK access."""
+        slot = self._latest
+        if slot is None or self._recording or self._calibrating:
+            raise RuntimeError('Buffered camera capture is unavailable')
+        serial = camera_id.rsplit('_', 1)[0]
+        data, stamps = slot.get(after_ms=after_ms, timeout=timeout,
+                               timestamp_key=serial + '_frame_received', start=False)
+        if slot is not self._latest:
+            raise RuntimeError('Camera buffer changed during capture')
+        if camera_id not in data.get('image', {}):
+            raise RuntimeError('Requested camera image is unavailable')
+        # Buffer values own SDK copies. Copy outside its condition lock.
+        return data['image'][camera_id].copy(), stamps
 
     def _read_cameras_blocking(self):
         full_obs_dict = defaultdict(dict)

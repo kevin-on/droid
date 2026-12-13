@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+PROFILES = runpy.run_path(str(ROOT / "droid/misc/control_config.py"))["PROFILES"]
 
 
 def load_definition(relative, name, namespace):
@@ -64,10 +65,10 @@ def hardware():
         return SimpleNamespace(metadata=SimpleNamespace(max_width=0.085))
 
     namespace = dict(
-        os=os, subprocess=SimpleNamespace(Popen=Process, PIPE=subprocess.PIPE, STDOUT=subprocess.STDOUT, run=kill),
+        os=os, sys=sys, PROFILES=PROFILES, subprocess=SimpleNamespace(Popen=Process, PIPE=subprocess.PIPE, STDOUT=subprocess.STDOUT, run=kill),
         time=SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]),
         gevent=SimpleNamespace(sleep=sleep), open=open_log, sudo_password="test-credential",
-        RobotInterface=interface, GripperInterface=interface, RobotIKSolver=lambda: "ik", np=np,
+        RobotInterface=interface, GripperInterface=interface, RobotIKSolver=lambda **kwargs: kwargs, np=np,
     )
     cls = load_definition("droid/franka/robot.py", "FrankaRobot", namespace)
     return SimpleNamespace(cls=cls, namespace=namespace, processes=processes, kills=kills,
@@ -84,8 +85,9 @@ def test_two_arms_keep_independent_processes_ports_and_logs(hardware):
     first.launch_robot()
     second.launch_robot()
     assert [call["port"] for call in h.interfaces] == [50053, 50054, 50051, 50052]
-    assert h.processes[0].command[-2:] == ["172.16.0.2", "50053"]
-    assert h.processes[3].command[-2:] == ["/dev/serial/by-id/gripper-B", "50052"]
+    assert h.processes[0].command[-3:-1] == ["172.16.0.2", "50053"]
+    assert h.processes[3].command[-3:-1] == ["/dev/serial/by-id/gripper-B", "50052"]
+    assert all(p.command[-1] == sys.executable for p in h.processes)
     assert len(set(h.logs)) == 4
     assert all("test-credential" not in " ".join(p.command) for p in h.processes)
     assert h.sleeps == [5, 5]
@@ -240,7 +242,7 @@ def environment_class():
     namespace = dict(
         gym=SimpleNamespace(Env=object), np=np, nuc_ip="172.16.0.1", hand_camera_id="12",
         ServerInterface=lambda **kwargs: connections.append(kwargs),
-        MultiCameraWrapper=lambda *args: readers.append(args),
+        MultiCameraWrapper=lambda *args, **kwargs: readers.append((args, kwargs)),
         load_calibration_info=lambda: calibration, camera_type_dict={"12": 0}, deepcopy=deepcopy,
         change_pose_frame=lambda extrinsics, pose: ["updated", extrinsics, pose],
     )
@@ -253,7 +255,7 @@ def test_environment_routes_selected_robot_and_wrist_calibration():
     env = cls(robot_server_port=4243, launch_controller=False,
               camera_serials=[21, 22], wrist_camera_serial="22", camera_kwargs={"static_camera": {"depth": False}})
     assert connections == [dict(ip_address="172.16.0.1", port=4243, launch=False)]
-    assert readers == [({"static_camera": {"depth": False}}, ["21", "22"], "22")]
+    assert readers == [(({"static_camera": {"depth": False}}, ["21", "22"], "22"), {"camera_views": None})]
     assert env.camera_type_dict == {"21": 1, "22": 0}
     assert env.control_hz == 30
     extrinsics = env.get_camera_extrinsics({"cartesian_position": [0]})
@@ -299,29 +301,69 @@ def test_server_cli_aliases_and_cleanup(monkeypatch, port_flag, device_flag):
 
     monkeypatch.setitem(sys.modules, "zerorpc", SimpleNamespace(Server=Server))
     monkeypatch.setitem(sys.modules, "droid.franka.robot", SimpleNamespace(FrankaRobot=Robot))
+    monkeypatch.setitem(sys.modules, "droid.misc.control_config", SimpleNamespace(PROFILES=PROFILES))
     monkeypatch.setattr(sys, "argv", ["run_server.py", port_flag, "4243", "--robot-ip", "172.16.0.3",
                                     "--robot-port", "50051", "--gripper-port", "50052",
                                     device_flag, "/dev/serial/by-id/gripper-B"])
     with pytest.raises(RuntimeError, match="end fake server"):
         runpy.run_path(str(ROOT / "scripts/server/run_server.py"), run_name="__main__")
     assert events[0] == ("robot", dict(robot_ip="172.16.0.3", robot_port=50051,
-                                     gripper_port=50052, gripper_comport="/dev/serial/by-id/gripper-B"))
+                                     gripper_port=50052, gripper_comport="/dev/serial/by-id/gripper-B", control_profile="khhung"))
     assert events[1:] == [("bind", "tcp://0.0.0.0:4243"), ("stop",)]
 
 
-@pytest.mark.parametrize("blanks,expected", [(["22"], ["21"]), (["21", "22"], [])])
-def test_blank_cameras_are_excluded_from_device_opening(blanks, expected):
-    cls, connections, readers = environment_class()
-    env = cls(camera_serials=["21", "22"], wrist_camera_serial="22", blank_camera_serials=blanks)
-    assert readers == [({}, expected, "22")]
+def test_environment_passes_real_camera_selection_and_views():
+    cls, _, readers = environment_class()
+    views = {"21": ["right"], "22": ["left"]}
+    env = cls(camera_serials=[21, 22], wrist_camera_serial="22", camera_views=views)
+    assert readers == [(({}, ["21", "22"], "22"), {"camera_views": views})]
     assert env.camera_type_dict == {"21": 1, "22": 0}
-    assert env.blank_camera_serials == tuple(blanks)
 
 
-@pytest.mark.parametrize("serials,blanks", [(None, ["22"]), (["21", "22"], ["99"]),
-                                          (["21", "22"], "22")])
-def test_invalid_blank_selection_fails_before_hardware_access(serials, blanks):
-    cls, connections, readers = environment_class()
-    with pytest.raises(ValueError, match="blank_camera_serials"):
-        cls(camera_serials=serials, wrist_camera_serial="22", blank_camera_serials=blanks)
-    assert not connections and not readers
+@pytest.mark.parametrize("profile,speed,force,move_max", [
+    ("ronpo", 0.05, 0.1, 4), ("khhung", 0.1, 70.0, 10),
+])
+def test_existing_nuc_profiles_preserve_gripper_and_move_tuning(hardware, profile, speed, force, move_max):
+    robot = hardware.cls(control_profile=profile)
+    robot.launch_robot()
+    assert robot._ik_solver == {"control_profile": profile}
+    commands = []
+    robot._gripper.goto = lambda **kwargs: commands.append(kwargs)
+    robot.update_gripper(0.5, velocity=False)
+    assert commands == [dict(width=0.0425, speed=speed, force=force, blocking=False)]
+    robot._robot.get_joint_positions = lambda: np.zeros(7)
+    robot._robot._adaptive_time_to_go = lambda _: 20
+    assert robot.adaptive_time_to_go(np.ones(7)) == move_max
+
+
+def test_unknown_control_profile_fails_before_interfaces(hardware):
+    with pytest.raises(KeyError, match="invalid"):
+        hardware.cls(control_profile="invalid")
+    assert not hardware.interfaces and not hardware.processes
+
+
+def test_attach_cleanup_never_stops_externally_owned_controllers(hardware):
+    robot = hardware.cls(robot_port=50055, gripper_port=50054)
+    robot.launch_robot()
+    robot.kill_controller()
+    assert [entry["port"] for entry in hardware.interfaces] == [50055, 50054]
+    assert not hardware.processes and not hardware.kills
+
+
+@pytest.mark.parametrize("profile,hz", [("ronpo", 15), ("khhung", 30)])
+def test_profile_selects_existing_ik_timestep(profile, hz):
+    controls = []
+    arm = SimpleNamespace(mjcf_model=object(), name="panda", wrist_site=object(), joints=[])
+    namespace = dict(np=np, PROFILES=PROFILES, FrankaArm=lambda: arm,
+                     mjcf=SimpleNamespace(Physics=SimpleNamespace(from_mjcf_model=lambda _: object())),
+                     arm_effector=SimpleNamespace(ArmEffector=lambda **kwargs: object()),
+                     cartesian_6d_velocity_effector=SimpleNamespace(
+                         ModelParams=lambda *args: object(),
+                         ControlParams=lambda **kwargs: controls.append(kwargs),
+                         Cartesian6dVelocityEffector=lambda *args: SimpleNamespace(after_compile=lambda *args: None)))
+    cls = load_definition("droid/robot_ik/robot_ik_solver.py", "RobotIKSolver", namespace)
+    solver = cls(control_profile=profile)
+    assert solver.control_hz == hz
+    assert controls[0]["control_timestep_seconds"] == 1 / hz
+    assert controls[0]["max_lin_vel"] == 0.075
+    assert controls[0]["max_rot_vel"] == 0.15

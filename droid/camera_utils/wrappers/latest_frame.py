@@ -35,14 +35,32 @@ class LatestFrame:
                 self.error = error
                 self.condition.notify_all()
 
-    def get(self):
-        deadline = time.monotonic() + self.timeout
+    def start(self):
+        """Start the sole producer once, without waiting for an observation."""
         with self.condition:
             if self.stop_event.is_set():
                 raise RuntimeError('Camera buffer stopped')
             if self.thread is None:
                 self.thread = threading.Thread(target=self._run, name='camera-latest', daemon=True)
                 self.thread.start()
+
+    def get(self, *, after_ms=None, timeout=None, timestamp_key=None, start=True):
+        """Read the slot, optionally with request-local freshness constraints.
+
+        start=False never starts a producer. Used by auxiliary consumers, which
+        must not change require_fresh() or trigger hardware reads themselves.
+        """
+        timeout = self.timeout if timeout is None else timeout
+        if timeout <= 0:
+            raise ValueError('Positive buffer timeout required')
+        deadline = time.monotonic() + timeout
+        with self.condition:
+            if self.stop_event.is_set():
+                raise RuntimeError('Camera buffer stopped')
+            if self.thread is None:
+                if not start:
+                    raise RuntimeError('Camera buffer is not running')
+                self.start()
             while True:
                 if self.error is not None:
                     raise RuntimeError('Background camera read failed') from self.error
@@ -50,13 +68,18 @@ class LatestFrame:
                     raise RuntimeError('Camera buffer stopped')
                 if self.value is not None:
                     data, stamps = self.value
-                    received = [v for k,v in stamps.items() if k.endswith('_frame_received')]
+                    if timestamp_key is not None and timestamp_key not in stamps:
+                        raise RuntimeError('Requested camera timestamp is unavailable')
+                    received = ([stamps[timestamp_key]] if timestamp_key is not None else
+                                [v for k,v in stamps.items() if k.endswith('_frame_received')])
                     now = time.time_ns()/1e6
                     if not received:
                         raise RuntimeError('Camera buffer requires SDK image timestamps')
                     if any(v > now + 5 for v in received):
                         raise RuntimeError('Camera image timestamp is ahead of the WS clock')
-                    if (self.after_ms is None or min(received) > self.after_ms) and now-min(received) <= self.max_age_ms:
+                    fresh = ((self.after_ms is None or min(received) > self.after_ms)
+                             and (after_ms is None or min(received) > after_ms))
+                    if fresh and now-min(received) <= self.max_age_ms:
                         return data, dict(stamps, buffer_sequence=self.sequence, buffer_selected_ms=now)
                 remaining = deadline-time.monotonic()
                 if remaining <= 0:
