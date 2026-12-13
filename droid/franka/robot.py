@@ -11,7 +11,7 @@ import torch
 from polymetis import GripperInterface, RobotInterface
 
 from droid.misc.parameters import sudo_password
-from droid.misc.control_config import PROFILES
+from droid.misc.control_config import DEFAULT_CONTROL
 from droid.misc.subprocess_utils import run_threaded_command
 
 # UTILITY SPECIFIC IMPORTS
@@ -28,7 +28,10 @@ class FrankaRobot:
         gripper_port=50052,
         *,
         gripper_device=None,
-        control_profile="khhung",
+        ik_control_hz=DEFAULT_CONTROL["ik_control_hz"],
+        move_time_max=DEFAULT_CONTROL["move_time_max"],
+        gripper_speed=DEFAULT_CONTROL["gripper_speed"],
+        gripper_force=DEFAULT_CONTROL["gripper_force"],
     ):
         # Preserve the NUC's positional API and accept EXPO-FT's keyword alias.
         if gripper_device is not None:
@@ -36,8 +39,10 @@ class FrankaRobot:
                 raise ValueError("Conflicting gripper_comport and gripper_device")
             gripper_comport = gripper_device
         # Per-arm settings so one package can drive multiple robots (e.g. left/right).
-        self.control_profile = control_profile
-        self.control = PROFILES[control_profile]
+        self.ik_control_hz = ik_control_hz
+        self.move_time_max = move_time_max
+        self.gripper_speed = gripper_speed
+        self.gripper_force = gripper_force
         self.robot_ip = robot_ip
         self.robot_port = robot_port
         self.gripper_comport = gripper_comport
@@ -98,7 +103,7 @@ class FrankaRobot:
 
         self._gripper = self._connect_with_retry(_gripper_factory)
         self._max_gripper_width = self._gripper.metadata.max_width
-        self._ik_solver = RobotIKSolver(control_profile=self.control_profile)
+        self._ik_solver = RobotIKSolver(control_hz=self.ik_control_hz)
         self._controller_not_loaded = False
 
     @staticmethod
@@ -207,7 +212,7 @@ class FrankaRobot:
             command = gripper_delta + self.get_gripper_position()
 
         command = float(np.clip(command, 0, 1))
-        self._gripper.goto(width=self._max_gripper_width * (1 - command), speed=self.control["gripper_speed"], force=self.control["gripper_force"], blocking=blocking)
+        self._gripper.goto(width=self._max_gripper_width * (1 - command), speed=self.gripper_speed, force=self.gripper_force, blocking=blocking)
 
     def add_noise_to_joints(self, original_joints, cartesian_noise):
         original_joints = torch.Tensor(original_joints)
@@ -270,7 +275,7 @@ class FrankaRobot:
 
     def adaptive_time_to_go(self, desired_joint_position, t_min=0, t_max=None):
         if t_max is None:
-            t_max = self.control["move_time_max"]
+            t_max = self.move_time_max
         curr_joint_position = self._robot.get_joint_positions()
         displacement = desired_joint_position - curr_joint_position
         time_to_go = self._robot._adaptive_time_to_go(displacement)

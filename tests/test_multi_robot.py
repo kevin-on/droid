@@ -15,7 +15,9 @@ import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-PROFILES = runpy.run_path(str(ROOT / "droid/misc/control_config.py"))["PROFILES"]
+CONTROL_MODULE = runpy.run_path(str(ROOT / "droid/misc/control_config.py"))
+DEFAULT_CONTROL = CONTROL_MODULE["DEFAULT_CONTROL"]
+load_control_config = CONTROL_MODULE["load_control_config"]
 
 
 def load_definition(relative, name, namespace):
@@ -65,7 +67,7 @@ def hardware():
         return SimpleNamespace(metadata=SimpleNamespace(max_width=0.085))
 
     namespace = dict(
-        os=os, sys=sys, PROFILES=PROFILES, subprocess=SimpleNamespace(Popen=Process, PIPE=subprocess.PIPE, STDOUT=subprocess.STDOUT, run=kill),
+        os=os, sys=sys, DEFAULT_CONTROL=DEFAULT_CONTROL, subprocess=SimpleNamespace(Popen=Process, PIPE=subprocess.PIPE, STDOUT=subprocess.STDOUT, run=kill),
         time=SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]),
         gevent=SimpleNamespace(sleep=sleep), open=open_log, sudo_password="test-credential",
         RobotInterface=interface, GripperInterface=interface, RobotIKSolver=lambda **kwargs: kwargs, np=np,
@@ -301,14 +303,16 @@ def test_server_cli_aliases_and_cleanup(monkeypatch, port_flag, device_flag):
 
     monkeypatch.setitem(sys.modules, "zerorpc", SimpleNamespace(Server=Server))
     monkeypatch.setitem(sys.modules, "droid.franka.robot", SimpleNamespace(FrankaRobot=Robot))
-    monkeypatch.setitem(sys.modules, "droid.misc.control_config", SimpleNamespace(PROFILES=PROFILES))
+    monkeypatch.setitem(sys.modules, "droid.misc.control_config", SimpleNamespace(load_control_config=load_control_config))
     monkeypatch.setattr(sys, "argv", ["run_server.py", port_flag, "4243", "--robot-ip", "172.16.0.3",
                                     "--robot-port", "50051", "--gripper-port", "50052",
-                                    device_flag, "/dev/serial/by-id/gripper-B"])
+                                    device_flag, "/dev/serial/by-id/gripper-B",
+                                    "--control-config", str(ROOT / "config/control/default.json")])
     with pytest.raises(RuntimeError, match="end fake server"):
         runpy.run_path(str(ROOT / "scripts/server/run_server.py"), run_name="__main__")
     assert events[0] == ("robot", dict(robot_ip="172.16.0.3", robot_port=50051,
-                                     gripper_port=50052, gripper_comport="/dev/serial/by-id/gripper-B", control_profile="khhung"))
+                                     gripper_port=50052, gripper_comport="/dev/serial/by-id/gripper-B",
+                                     ik_control_hz=30, move_time_max=10, gripper_speed=0.1, gripper_force=70.0))
     assert events[1:] == [("bind", "tcp://0.0.0.0:4243"), ("stop",)]
 
 
@@ -320,13 +324,14 @@ def test_environment_passes_real_camera_selection_and_views():
     assert env.camera_type_dict == {"21": 1, "22": 0}
 
 
-@pytest.mark.parametrize("profile,speed,force,move_max", [
-    ("ronpo", 0.05, 0.1, 4), ("khhung", 0.1, 70.0, 10),
+@pytest.mark.parametrize("filename,hz,speed,force,move_max", [
+    ("experiment.json", 15, 0.05, 0.1, 4), ("default.json", 30, 0.1, 70.0, 10),
 ])
-def test_existing_nuc_profiles_preserve_gripper_and_move_tuning(hardware, profile, speed, force, move_max):
-    robot = hardware.cls(control_profile=profile)
+def test_shared_control_files_preserve_gripper_and_move_tuning(hardware, filename, hz, speed, force, move_max):
+    control = load_control_config(ROOT / "config/control" / filename)
+    robot = hardware.cls(**control)
     robot.launch_robot()
-    assert robot._ik_solver == {"control_profile": profile}
+    assert robot._ik_solver == {"control_hz": hz}
     commands = []
     robot._gripper.goto = lambda **kwargs: commands.append(kwargs)
     robot.update_gripper(0.5, velocity=False)
@@ -336,10 +341,11 @@ def test_existing_nuc_profiles_preserve_gripper_and_move_tuning(hardware, profil
     assert robot.adaptive_time_to_go(np.ones(7)) == move_max
 
 
-def test_unknown_control_profile_fails_before_interfaces(hardware):
-    with pytest.raises(KeyError, match="invalid"):
-        hardware.cls(control_profile="invalid")
-    assert not hardware.interfaces and not hardware.processes
+def test_direct_python_defaults_preserve_existing_control_values(hardware):
+    robot = hardware.cls()
+    robot.launch_robot()
+    assert robot._ik_solver == {"control_hz": 30}
+    assert (robot.move_time_max, robot.gripper_speed, robot.gripper_force) == (10, 0.1, 70.0)
 
 
 def test_attach_cleanup_never_stops_externally_owned_controllers(hardware):
@@ -350,11 +356,11 @@ def test_attach_cleanup_never_stops_externally_owned_controllers(hardware):
     assert not hardware.processes and not hardware.kills
 
 
-@pytest.mark.parametrize("profile,hz", [("ronpo", 15), ("khhung", 30)])
-def test_profile_selects_existing_ik_timestep(profile, hz):
+@pytest.mark.parametrize("hz", [15, 30])
+def test_numeric_control_frequency_sets_ik_timestep(hz):
     controls = []
     arm = SimpleNamespace(mjcf_model=object(), name="panda", wrist_site=object(), joints=[])
-    namespace = dict(np=np, PROFILES=PROFILES, FrankaArm=lambda: arm,
+    namespace = dict(np=np, DEFAULT_CONTROL=DEFAULT_CONTROL, FrankaArm=lambda: arm,
                      mjcf=SimpleNamespace(Physics=SimpleNamespace(from_mjcf_model=lambda _: object())),
                      arm_effector=SimpleNamespace(ArmEffector=lambda **kwargs: object()),
                      cartesian_6d_velocity_effector=SimpleNamespace(
@@ -362,8 +368,9 @@ def test_profile_selects_existing_ik_timestep(profile, hz):
                          ControlParams=lambda **kwargs: controls.append(kwargs),
                          Cartesian6dVelocityEffector=lambda *args: SimpleNamespace(after_compile=lambda *args: None)))
     cls = load_definition("droid/robot_ik/robot_ik_solver.py", "RobotIKSolver", namespace)
-    solver = cls(control_profile=profile)
+    solver = cls(control_hz=hz)
     assert solver.control_hz == hz
     assert controls[0]["control_timestep_seconds"] == 1 / hz
     assert controls[0]["max_lin_vel"] == 0.075
     assert controls[0]["max_rot_vel"] == 0.15
+    assert cls().control_hz == 30

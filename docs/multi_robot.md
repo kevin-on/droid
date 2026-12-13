@@ -16,12 +16,11 @@ Use the same JSON on the workstation and NUC. The NUC server reads these fields.
 | `robot_port` | Polymetis arm port |
 | `gripper_port` | Polymetis gripper port |
 | `gripper_device` | Stable gripper serial device path |
-| `control_profile` | Existing `ronpo` or `khhung` control tuning |
 
 The workstation also reads `robot_server_ip`, camera serials, capture settings,
 reset joints, bounds and SpaceMouse configuration from this JSON. The NUC
 ignores those workstation fields. EXPO passes the workstation settings into
-`RobotEnv`; it does not send `control_profile` to the workstation environment.
+`RobotEnv`. Control tuning is shared separately from these per-robot settings.
 
 Activate the intended Python environment and install this checkout there.
 Then start the NUC server with the shared configuration.
@@ -29,7 +28,8 @@ Then start the NUC server with the shared configuration.
 ```bash
 python -m pip install --no-deps -e /path/to/droid
 bash /path/to/droid/scripts/server/launch_server.sh \
-  --robot-config /path/to/expo-ft/configs/robots/robot-0.json
+  --robot-config /path/to/expo-ft/configs/robots/robot-0.json \
+  --control-config /path/to/droid/config/control/experiment.json
 ```
 
 `DROID_PYTHON` can select an absolute Python path instead of the active
@@ -46,18 +46,25 @@ for `launch_controller=False` attachment.
 Existing explicit CLI arguments remain available and override JSON values.
 `--port` aliases `--zerorpc-port`, and `--gripper-device` aliases
 `--gripper-comport`. Without a JSON, the previous standalone routing defaults
-and `khhung` profile remain available.
+remain available. Every server launch requires `--control-config`: select
+`config/control/default.json` for the standalone settings, or
+`config/control/experiment.json` for the existing EXPO experiments.
 
-## Control profiles and process ownership
+## Shared control settings and process ownership
 
-The profiles preserve the existing control values.
+Both robot servers use the same control file. The existing values are preserved.
 
-| Profile | IK frequency | Maximum move time | Gripper speed | Gripper force |
+| File | IK frequency | Maximum move time | Gripper speed | Gripper force |
 |---|---|---|---|---|
-| `ronpo` | 15 Hz | 4 s | 0.05 | 0.1 |
-| `khhung` | 30 Hz | 10 s | 0.1 | 70.0 |
+| `config/control/default.json` | 30 Hz | 10 s | 0.1 | 70.0 |
+| `config/control/experiment.json` | 15 Hz | 4 s | 0.05 | 0.1 |
 
-The EXPO robot JSONs select `ronpo` to match the existing NUC configuration.
+EXPO launches select `experiment.json` for both R0 and R1 to match the existing
+NUC experiments. `run_server.py` reads this file and passes the four numeric
+values to `FrankaRobot`; the IK solver receives `ik_control_hz`. Direct Python
+constructors without overrides use values from `default.json`.
+These files contain only `ik_control_hz`, `move_time_max`, `gripper_speed` and
+`gripper_force`. Robot IPs, ports and devices remain in the robot JSON.
 The workstation `RobotEnv` default remains 30 Hz and EXPO's task configuration
 continues to set the rollout frequency. These values are separate from
 Polymetis's 1 kHz torque loop.
@@ -102,6 +109,6 @@ python -m pytest -q tests
 ```
 
 The tests replace RPC, SDK, robot and process operations. They cover shared
-configuration, controller ownership, existing control profiles, camera
+configuration, controller ownership, shared control values, camera
 selection, freshness, snapshot copying and recording transitions. Launcher
 checks use fake executables and temporary files.

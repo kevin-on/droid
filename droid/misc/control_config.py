@@ -1,18 +1,17 @@
-"""Existing control profiles used by the NUC deployments."""
+"""Shared high-level DROID control settings, separate from robot connections."""
+import json
+from pathlib import Path
 
-PROFILES = {
-    "ronpo": {
-        "ik_control_hz": 15,
-        "robot_env_control_hz": 10,
-        "move_time_max": 4,
-        "gripper_speed": 0.05,
-        "gripper_force": 0.1,
-    },
-    "khhung": {
-        "ik_control_hz": 30,
-        "robot_env_control_hz": 30,
-        "move_time_max": 10,
-        "gripper_speed": 0.1,
-        "gripper_force": 70.0,
-    },
-}
+
+CONTROL_KEYS = ("ik_control_hz", "move_time_max", "gripper_speed", "gripper_force")
+
+
+def load_control_config(path):
+    with open(path) as file:
+        control = json.load(file)
+    if set(control) != set(CONTROL_KEYS):
+        raise ValueError("Control config must contain exactly: " + ", ".join(CONTROL_KEYS))
+    return control
+
+
+DEFAULT_CONTROL = load_control_config(Path(__file__).resolve().parents[2] / "config/control/default.json")
