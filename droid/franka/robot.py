@@ -194,10 +194,10 @@ class FrankaRobot:
 
         if blocking:
             if self._robot.is_running_policy():
-                self._robot.terminate_current_policy()
+                self._robot.terminate_current_policy(return_log=False)
             try:
                 time_to_go = self.adaptive_time_to_go(command)
-                self._robot.move_to_joint_positions(command, time_to_go=time_to_go)
+                self._robot.move_to_joint_positions(command, time_to_go=time_to_go, blocking=True, return_log=False)
             except grpc.RpcError:
                 pass
 

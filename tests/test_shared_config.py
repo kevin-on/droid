@@ -73,7 +73,8 @@ def test_server_rejects_missing_or_unsupported_control_fields(tmp_path, monkeypa
      ["--robot-config", "robot.json", "--control-config", "control.json"],
      ["--robot-config", "robot.json", "--control-config", "control.json"]),
     ("droid/franka/launch_robot.sh", "/launch_robot.py", ["172.16.0.3", "50051"],
-     ["robot_client=franka_hardware", "robot_client.executable_cfg.robot_ip=172.16.0.3", "port=50051"]),
+     ["--config-path=" + str(ROOT / "config/panda"), "--config-name=launch_robot",
+      "robot_client.executable_cfg.robot_ip=172.16.0.3", "port=50051"]),
 ])
 def test_launchers_use_selected_python_and_forward_arguments(tmp_path, script, entrypoint, args, expected):
     python = tmp_path / "python"
