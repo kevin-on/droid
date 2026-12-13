@@ -3,10 +3,11 @@ from dm_control import mjcf
 from dm_robotics.moma.effectors import arm_effector, cartesian_6d_velocity_effector
 
 from droid.robot_ik.arm import FrankaArm
+from droid.misc.parameters import robot_type
 
 
 class RobotIKSolver:
-    def __init__(self):
+    def __init__(self, robot_type=robot_type):
         self.relative_max_joint_delta = np.array([0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2])
         self.max_joint_delta = self.relative_max_joint_delta.max()
         self.max_gripper_delta = 0.25
@@ -14,7 +15,7 @@ class RobotIKSolver:
         self.max_rot_delta = 0.15
         self.control_hz = 15
 
-        self._arm = FrankaArm()
+        self._arm = FrankaArm(robot_type=robot_type)
         self._physics = mjcf.Physics.from_mjcf_model(self._arm.mjcf_model)
         self._effector = arm_effector.ArmEffector(arm=self._arm, action_range_override=None, robot_name=self._arm.name)
 

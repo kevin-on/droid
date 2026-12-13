@@ -60,7 +60,7 @@ class RobotArm(robot_arm.RobotArm):
 
 
 class FrankaArm(RobotArm):
-    def _build(self):
+    def _build(self, robot_type=robot_type):
         self._name = "franka"
         dir_path = os.path.dirname(os.path.realpath(__file__))
         self._model_file = os.path.join(dir_path, "franka", "{0}.xml".format(robot_type))

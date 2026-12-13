@@ -1,0 +1,178 @@
+"""Real capture threads with controlled camera reads; no SDK or robot hardware."""
+from concurrent.futures import ThreadPoolExecutor
+import importlib.util
+from pathlib import Path
+from queue import Empty, Queue
+import sys
+import threading
+from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
+
+import numpy as np
+import pytest
+
+
+def frame(serial, value, timestamp=1000):
+    return ({"image": {serial + "_left": np.full((2, 3, 3), value, np.uint8)}},
+            {serial + "_frame_received": timestamp})
+
+
+@pytest.fixture
+def reader(monkeypatch):
+    cleanup = threading.Event()
+    cameras = {}
+    for serial in ("side", "wrist"):
+        camera = SimpleNamespace(serial_number=serial, is_hand_camera=serial == "wrist",
+                                 high_res_calibration=False, frames=Queue(), entered=threading.Event(),
+                                 failed=threading.Event(), reading=False)
+
+        def read(camera=camera):
+            camera.reading = True
+            camera.entered.set()
+            try:
+                while not cleanup.is_set():
+                    try:
+                        result = camera.frames.get(timeout=0.01)
+                    except Empty:
+                        continue
+                    if isinstance(result, Exception):
+                        camera.failed.set()
+                        raise result
+                    return result
+                raise RuntimeError("Test cleanup")
+            finally:
+                camera.reading = False
+
+        camera.read_camera = Mock(side_effect=read)
+        camera.is_running = lambda: True
+        for method in ("set_reading_parameters", "set_trajectory_mode", "set_calibration_mode",
+                       "disable_camera", "start_recording", "stop_recording"):
+            def mutate(*_, **__):
+                assert not any(cam.reading for cam in cameras.values())
+            setattr(camera, method, Mock(side_effect=mutate))
+        cameras[serial] = camera
+
+    zed = ModuleType("droid.camera_utils.camera_readers.zed_camera")
+    zed.gather_zed_cameras = lambda *_: list(cameras.values())
+    info = ModuleType("droid.camera_utils.info")
+    info.get_camera_type = lambda _: "varied_camera"
+    monkeypatch.setitem(sys.modules, zed.__name__, zed)
+    monkeypatch.setitem(sys.modules, info.__name__, info)
+    source = Path(__file__).resolve().parents[1] / "droid/camera_utils/wrappers/multi_camera_wrapper.py"
+    spec = importlib.util.spec_from_file_location("camera_buffer_test_wrapper", source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "time_ms", lambda: 1002)
+    wrapper = module.MultiCameraWrapper(camera_serials=list(cameras), wrist_camera_serial="wrist")
+    for camera in cameras.values():
+        camera.set_trajectory_mode.reset_mock()
+    try:
+        yield wrapper, cameras
+    finally:
+        cleanup.set()
+        wrapper.disable_cameras()
+
+
+def test_capture_starts_before_first_read_and_publishes_complete_latest_snapshots(reader):
+    wrapper, cameras = reader
+    wrapper._FRAME_TIMEOUT_SECONDS = 1
+    assert all(camera.entered.wait(1) for camera in cameras.values())
+    cameras["side"].frames.put(frame("side", 1))
+    with ThreadPoolExecutor(1) as foreground:
+        result = foreground.submit(wrapper.read_cameras)
+        assert all(camera.entered.wait(1) for camera in cameras.values())
+        assert not result.done()  # A side frame alone is never published.
+        cameras["wrist"].frames.put(frame("wrist", 1))
+        first, timestamps = result.result(timeout=1)
+    assert set(first["image"]) == {"side_left", "wrist_left"}
+    for _ in range(3):
+        assert wrapper.read_cameras()[0] is first
+    assert all(camera.read_camera.call_count <= 2 for camera in cameras.values())
+
+    wrapper.require_fresh(1000)
+    for serial, camera in cameras.items():
+        camera.frames.put(frame(serial, 2, 1001))
+    second, _ = wrapper.read_cameras()
+    assert second is not first
+    assert timestamps == {"side_frame_received": 1000, "wrist_frame_received": 1000}
+    for serial in cameras:
+        np.testing.assert_array_equal(first["image"][serial + "_left"], 1)
+        np.testing.assert_array_equal(second["image"][serial + "_left"], 2)
+        assert not np.shares_memory(first["image"][serial + "_left"], second["image"][serial + "_left"])
+
+
+@pytest.mark.parametrize("bad_time", [751, 1003])
+def test_stale_or_future_camera_cannot_hide_behind_valid_sibling(reader, bad_time):
+    wrapper, cameras = reader
+    wrapper._FRAME_TIMEOUT_SECONDS = 0.05
+    cameras["side"].frames.put(frame("side", 1, bad_time))
+    cameras["wrist"].frames.put(frame("wrist", 1, 1002))
+    with pytest.raises(TimeoutError, match="No fresh"):
+        wrapper.read_cameras()
+    for serial, camera in cameras.items():
+        camera.frames.put(frame(serial, 2, 1002))
+    result, _ = wrapper.read_cameras()
+    assert all(np.all(image == 2) for image in result["image"].values())
+
+
+def test_reset_requires_every_camera_strictly_after_boundary(reader):
+    wrapper, cameras = reader
+    wrapper._FRAME_TIMEOUT_SECONDS = 0.05
+    for serial, camera in cameras.items():
+        camera.frames.put(frame(serial, 1))
+    wrapper.read_cameras()
+    wrapper.require_fresh(1000)
+    cameras["side"].frames.put(frame("side", 2, 1000))
+    cameras["wrist"].frames.put(frame("wrist", 2, 1001))
+    with pytest.raises(TimeoutError, match="No fresh"):
+        wrapper.read_cameras()
+    for serial, camera in cameras.items():
+        camera.frames.put(frame(serial, 3, 1001))
+    result, _ = wrapper.read_cameras()
+    assert all(np.all(image == 3) for image in result["image"].values())
+
+
+def test_missing_sdk_timestamp_fails_instead_of_reusing_old_snapshot(reader):
+    wrapper, cameras = reader
+    wrapper._FRAME_TIMEOUT_SECONDS = 0.1
+    for serial, camera in cameras.items():
+        camera.frames.put(frame(serial, 1))
+    wrapper.read_cameras()
+    cameras["side"].frames.put(({"image": {}}, {}))
+    cameras["wrist"].frames.put(frame("wrist", 2))
+    with wrapper._capture_condition:
+        assert wrapper._capture_condition.wait_for(lambda: wrapper._capture_error is not None, timeout=1)
+    with pytest.raises(KeyError, match="side_frame_received"):
+        wrapper.read_cameras()
+
+
+@pytest.mark.parametrize("operation", ["set_trajectory_mode", "set_calibration_mode", "start_recording",
+                                       "stop_recording", "disable_cameras"])
+def test_error_is_prompt_but_sdk_mutations_wait_for_sibling_and_restart_clears_error(reader, tmp_path, operation):
+    wrapper, cameras = reader
+    wrapper._FRAME_TIMEOUT_SECONDS = 0.05
+    for serial, camera in cameras.items():
+        camera.frames.put(frame(serial, 1))
+    wrapper.read_cameras()
+    failure = RuntimeError("Camera disconnected")
+    cameras["side"].frames.put(failure)
+    with wrapper._capture_condition:
+        assert wrapper._capture_condition.wait_for(lambda: wrapper._capture_error is not None, timeout=1)
+    with pytest.raises(RuntimeError, match="Camera disconnected") as error:
+        wrapper.read_cameras()
+    assert error.value is failure
+    assert cameras["wrist"].entered.wait(1)
+    args = ("side",) if operation == "set_calibration_mode" else ((str(tmp_path),) if operation == "start_recording" else ())
+    with pytest.raises(TimeoutError, match="has not stopped"):
+        getattr(wrapper, operation)(*args)
+    for camera in cameras.values():
+        for method in ("set_trajectory_mode", "set_calibration_mode", "disable_camera", "start_recording", "stop_recording"):
+            getattr(camera, method).assert_not_called()
+    cameras["wrist"].frames.put(frame("wrist", 1))
+    getattr(wrapper, operation)(*args)
+    if operation == "disable_cameras":
+        wrapper.set_trajectory_mode()
+    for serial, camera in cameras.items():
+        camera.frames.put(frame(serial, 2, 1001))
+    result, _ = wrapper.read_cameras()
+    assert all(np.all(image == 2) for image in result["image"].values())

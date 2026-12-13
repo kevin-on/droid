@@ -10,6 +10,12 @@ For more information about DROID, please see the following links:
 ![](https://droid-dataset.github.io/droid/assets/index/droid_teaser.jpg)
 
 ---------
+For this fork's `multi-robot-v2` branch, follow the local
+[host installation guide](docs/software-setup/host-installation.md) for server
+CLI settings. The connected EXPO
+[multi-robot guide](https://github.com/kevin-on/expo-ft/blob/multi-robot-v2/docs/multi_robot.md)
+covers robot profiles, selected-eye capture and frame freshness.
+
 ## Setup Guide
 
 We assembled a step-by-step guide for setting up the DROID robot platform in our [developer documentation](https://droid-dataset.github.io/droid).

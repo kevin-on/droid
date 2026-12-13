@@ -1,5 +1,6 @@
-source ~/anaconda3/etc/profile.d/conda.sh
-conda activate polymetis-local
-pkill -9 run_server
-pkill -9 franka_panda_cl
-launch_robot.py robot_client=franka_hardware
+#!/usr/bin/env bash
+set -e
+# Python interpreter, Franka IP, and this arm's Polymetis port.
+export PATH="$(dirname "$1"):$PATH"
+exec "$1" "$(dirname "$1")/launch_robot.py" robot_client=franka_hardware \
+    "robot_client.executable_cfg.robot_ip=$2" "port=$3"

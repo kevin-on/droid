@@ -23,6 +23,12 @@ class RobotEnv(gym.Env):
         reset_joints=None,
         randomize_low=None,
         randomize_high=None,
+        robot_server_ip=nuc_ip,
+        robot_server_port=4242,
+        launch_controller=True,
+        camera_serials=None,
+        wrist_camera_serial=hand_camera_id,
+        camera_views=None,
     ):
         # Initialize Gym Environment
         super().__init__()
@@ -47,17 +53,19 @@ class RobotEnv(gym.Env):
         self.DoF = 7 if ('cartesian' in action_space) else 8
         self.control_hz = 30
 
-        if nuc_ip is None:
+        if robot_server_ip is None:
             from franka.robot import FrankaRobot
 
             self._robot = FrankaRobot()
         else:
-            self._robot = ServerInterface(ip_address=nuc_ip)
+            self._robot = ServerInterface(ip_address=robot_server_ip, port=robot_server_port, launch=launch_controller)
 
         # Create Cameras
-        self.camera_reader = MultiCameraWrapper(camera_kwargs)
+        self.camera_reader = MultiCameraWrapper(camera_kwargs, camera_serials, wrist_camera_serial, camera_views)
         self.calibration_dict = load_calibration_info()
-        self.camera_type_dict = camera_type_dict
+        self.camera_type_dict = (camera_type_dict if camera_serials is None else
+                                {str(serial): 0 if str(serial) == str(wrist_camera_serial) else 1
+                                 for serial in camera_serials})
 
         # # Reset Robot
         # if do_reset:

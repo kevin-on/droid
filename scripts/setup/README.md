@@ -17,7 +17,7 @@ Register an Ubuntu Pro account [here](https://ubuntu.com/pro). Note your Ubuntu 
 # Complete parameters
 You will need to add the IP parameters, sudo password, robot type, robot serial number, Ubuntu Pro token and Charuco board paramerers in the [parameters.py](https://github.com/droid-dataset/droid/blob/main/droid/misc/parameters.py) file.
 
-You will need to add your the IP address of your Franka Emika control server to the `robot_ip` parameter in `config/<your robot type>/franka_hardware.yaml`.
+These parameters select setup/container configuration. At runtime, `scripts/server/run_server.py` uses `--robot-ip` and `--robot-type` (defaults `172.16.0.2` and `panda`), overriding the YAML IP and global IK type. Set the arguments in `scripts/server/launch_server.sh` when using its startup path. See the [host guide](../../docs/software-setup/host-installation.md).
 
 # NUC Setup
 

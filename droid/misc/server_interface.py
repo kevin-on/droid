@@ -21,17 +21,17 @@ def attempt_n_times(function_list, max_attempts, sleep_time=0.1):
 
 
 class ServerInterface:
-    def __init__(self, ip_address="127.0.0.1", launch=True):
+    def __init__(self, ip_address="127.0.0.1", launch=True, port=4242):
         self.ip_address = ip_address
+        self.port = port
         self.establish_connection()
 
-        if launch:
-            func_list = [self.launch_controller, self.launch_robot]
-            attempt_n_times(func_list, max_attempts=2)
+        func_list = [self.launch_controller, self.launch_robot] if launch else [self.launch_robot]
+        attempt_n_times(func_list, max_attempts=2)
 
     def establish_connection(self):
-        self.server = zerorpc.Client(heartbeat=20)
-        self.server.connect("tcp://" + self.ip_address + ":4242")
+        self.server = zerorpc.Client(heartbeat=30)
+        self.server.connect(f"tcp://{self.ip_address}:{self.port}")
 
     def launch_controller(self):
         self.server.launch_controller()

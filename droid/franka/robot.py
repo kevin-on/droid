@@ -1,14 +1,17 @@
 # ROBOT SPECIFIC IMPORTS
 import os
+import subprocess
+import sys
 import time
 
+import gevent
 import grpc
 import numpy as np
 import torch
 from polymetis import GripperInterface, RobotInterface
 
 from droid.misc.parameters import sudo_password
-from droid.misc.subprocess_utils import run_terminal_command, run_threaded_command
+from droid.misc.subprocess_utils import run_threaded_command
 
 # UTILITY SPECIFIC IMPORTS
 from droid.misc.transformations import add_poses, euler_to_quat, pose_diff, quat_to_euler
@@ -16,32 +19,91 @@ from droid.robot_ik.robot_ik_solver import RobotIKSolver
 
 
 class FrankaRobot:
-    def launch_controller(self):
-        try:
-            self.kill_controller()
-        except:
-            pass
+    def __init__(self, robot_ip="172.16.0.2", robot_port=50051,
+                 gripper_comport="/dev/ttyUSB0", gripper_port=50052, robot_type="panda"):
+        self.robot_ip = robot_ip
+        self.robot_port = robot_port
+        self.gripper_comport = gripper_comport
+        self.gripper_port = gripper_port
+        self.robot_type = robot_type
+        self._controller_processes = []
+        self._server_launched = False
 
+    def launch_controller(self):
+        self.kill_controller()
         dir_path = os.path.dirname(os.path.realpath(__file__))
-        self._robot_process = run_terminal_command(
-            "echo " + sudo_password + " | sudo -S " + "bash " + dir_path + "/launch_robot.sh"
+        launches = (
+            ("launch_robot.sh", self.robot_ip, self.robot_port, "robot"),
+            ("launch_gripper.sh", self.gripper_comport, self.gripper_port, "gripper"),
         )
-        self._gripper_process = run_terminal_command(
-            "echo " + sudo_password + " | sudo -S " + "bash " + dir_path + "/launch_gripper.sh"
-        )
-        self._server_launched = True
-        time.sleep(5)
+        try:
+            for script, address, port, kind in launches:
+                # Use this environment's interpreter, and drain output to a per-arm log.
+                with open(f"/tmp/droid_{kind}_{port}.log", "ab") as log:
+                    process = subprocess.Popen(
+                        ["sudo", "-S", "bash", os.path.join(dir_path, script),
+                         sys.executable, address, str(port)],
+                        stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
+                        text=True, start_new_session=True,
+                    )
+                self._controller_processes.append(process)
+                try:
+                    process.stdin.write(sudo_password + "\n")
+                finally:
+                    process.stdin.close()
+            gevent.sleep(5)
+            for process, (_, _, port, kind) in zip(self._controller_processes, launches):
+                if process.poll() is not None:
+                    raise RuntimeError(f"Controller launcher exited; check /tmp/droid_{kind}_{port}.log")
+            self._server_launched = True
+        except BaseException:
+            self.kill_controller()
+            raise
 
     def launch_robot(self):
-        self._robot = RobotInterface(ip_address="localhost")
-        self._gripper = GripperInterface(ip_address="localhost")
+        self._robot = self._connect_with_retry(
+            lambda: RobotInterface(ip_address="localhost", port=self.robot_port)
+        )
+
+        def connect_gripper():
+            gripper = GripperInterface(ip_address="localhost", port=self.gripper_port)
+            # Polymetis can return an uninitialized interface while the server starts.
+            if not hasattr(gripper, "metadata"):
+                raise RuntimeError("Gripper metadata unavailable")
+            return gripper
+
+        self._gripper = self._connect_with_retry(connect_gripper)
         self._max_gripper_width = self._gripper.metadata.max_width
-        self._ik_solver = RobotIKSolver()
+        self._ik_solver = RobotIKSolver(robot_type=self.robot_type)
         self._controller_not_loaded = False
 
+    @staticmethod
+    def _connect_with_retry(factory):
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                return factory()
+            except Exception:
+                if time.monotonic() >= deadline:
+                    raise
+                gevent.sleep(1)
+
     def kill_controller(self):
-        self._robot_process.kill()
-        self._gripper_process.kill()
+        # A server only owns the process groups it launched, never the other arm.
+        while self._controller_processes:
+            process = self._controller_processes[-1]
+            if process.poll() is None:
+                subprocess.run(
+                    ["sudo", "-S", "kill", "-TERM", "--", f"-{process.pid}"],
+                    input=sudo_password + "\n", text=True, check=True, timeout=10,
+                )
+                deadline = time.monotonic() + 10
+                while process.poll() is None:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"Controller process group {process.pid} did not stop")
+                    gevent.sleep(0.05)
+            self._controller_processes.pop()
+        self._server_launched = False
 
     def update_command(self, command, action_space="cartesian_velocity", gripper_action_space=None, blocking=False):
         action_dict = self.create_action_dict(command, action_space=action_space, gripper_action_space=gripper_action_space)

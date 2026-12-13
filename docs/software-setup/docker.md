@@ -99,9 +99,10 @@ Complete the following parameters in `./droid/misc/parameters.py`.
 
 * Provide an Ubuntu Pro token (required to automate rt-patch of kernel on the NUC). 
 
-Complete the following parameters in `./config/<robot_type>/franka_hardware.yaml`
-
-* Specify the `robot_ip` parameter. 
+These values select setup/container configuration. The runtime server instead
+uses `--robot-ip` and `--robot-type` (defaults `172.16.0.2` and `panda`). Before
+building, set the required arguments on the `python run_server.py` line in
+`scripts/server/launch_server.sh`; they override the YAML IP and global IK type.
 
 
 ## Run Setup Script
@@ -152,9 +153,10 @@ Complete the following parameters in `./droid/misc/parameters.py`.
 
 * Provide an Ubuntu Pro token (required to automate rt-patch of kernel on the NUC).
 
-Complete the following parameters in `./config/<robot_type>/franka_hardware.yaml`
-
-* Specify the `robot_ip` parameter.
+These values select setup/container configuration. The runtime server instead
+uses `--robot-ip` and `--robot-type` (defaults `172.16.0.2` and `panda`). Before
+building, set the required arguments on the `python run_server.py` line in
+`scripts/server/launch_server.sh`; they override the YAML IP and global IK type.
 
 ## Run Setup Script
 

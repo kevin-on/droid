@@ -155,15 +155,13 @@ The next step is to ensure the the project config files reference the robot you 
 | Franka Emika Panda | [config files](https://drive.google.com/drive/folders/1wXTQQbFKjd9ed3yKxB4td9GzA_XrR7Xk) |
 | Franka Research 3 | [config files](https://drive.google.com/drive/folders/178-MJTAVV0m5_RDs2ScUNcYameGDA0Eg) |
 
-We will start by updating the robot client config file. To do so go into `fairo/polymetis/polymetis/conf/robot_client` and delete the existing `franka_hardware.yaml` file. Replace this file with `franka_hardware[robot_name].yaml` from the linked config files folder. Rename this file to `franka_hardware.yaml`. Finally, edit this `franka_hardware.yaml` file and replace `executable_cfg.robot_ip` to match you Franka control box's IP address. 
+We will start by updating the robot client config file. To do so go into `fairo/polymetis/polymetis/conf/robot_client` and delete the existing `franka_hardware.yaml` file. Replace this file with `franka_hardware[robot_name].yaml` from the linked config files folder. Rename this file to `franka_hardware.yaml`. The server's `--robot-ip` argument supplies `executable_cfg.robot_ip` at launch, overriding the YAML value.
 
 Next we will update the robot model config file. To do so go into `fairo/polymetis/polymetis/conf/robot_model` and delete the existing `franka_panda.yaml` file. Replace this file with `franka_panda[robot_name].yaml` from the linked config files folder. Rename this file to `franka_panda.yaml`. 
 
-Update the IP parameters in `droid/misc/parameters.py`, in particular set `robot_ip` to match the IP address of your robot and `nuc_ip` to match the IP address of your NUC. Also set the `sudo_password` to match your machine's sudo password (sudo access is required to launch the robot). Finally update the `robot_type` parameter to `panda` or `fr3` depending on which robot you are using. 
+Set `sudo_password` in `droid/misc/parameters.py` for controller launch. Configure the server with `scripts/server/run_server.py --robot-ip <control-box-ip> --robot-type panda` (use `fr3` for FR3). The defaults are `172.16.0.2` and `panda`; changing the global parameters does not override them. For multiple robots, give each server distinct `--zerorpc-port`, `--robot-port`, `--gripper-port` and `--gripper-comport` values. Run it in the Python environment containing Polymetis and DROID's robot/IK dependencies.
 
-If you choose to install miniconda instead of anaconda in previous steps of this guide you will need to make the following edits:
-
-In droid/franka change the word anaconda to minicode in the scripts `launch_gripper.sh` and `launch_robot.sh`. Also change the paths to be absolute. Repeat for the `launch_server.sh` file in `scripts/server`
+`launch_robot.sh` and `launch_gripper.sh` use the server's Python interpreter; no Conda paths need editing. If using `scripts/server/launch_server.sh`, update its Conda path for your installation and add the required server arguments to its `python run_server.py` command.
 
 ## Optional: Configure Headless Server
 
@@ -264,11 +262,9 @@ pip install dm-robotics-manipulation==0.5.0 --no-deps
 pip install dm-robotics-controllers==0.5.0 --no-deps
 ```
 
-Update the IP parameters in `droid/misc/parameters.py`, in particular set `robot_ip` to match the IP address of your robot and `nuc_ip` to match the IP address of your NUC. In addition, set the `robot_serial_number` to match your robot's serial number (found on your franka website, under Settings -> Franka World -> Control S/N). For the `robot_type variable`, enter 'fr3' or 'panda' depending on which Franka robot you are using. Update the Charuco board parameters to match the board you are using. Finally you will need to set the camera ids in this parameters file further details on how to accomplish this are provided later in the guide. 
+Update the IP parameters in `droid/misc/parameters.py`, in particular set `robot_ip` to match the IP address of your robot and `nuc_ip` to match the IP address of your NUC. In addition, set the `robot_serial_number` to match your robot's serial number (found on your franka website, under Settings -> Franka World -> Control S/N). For the `robot_type` variable, enter `fr3` or `panda` for local setup tools; configure the NUC server separately with `--robot-type` and `--robot-ip` as above. Update the Charuco board parameters to match the board you are using. Finally you will need to set the camera ids in this parameters file further details on how to accomplish this are provided later in the guide.
 
-If you choose to install miniconda instead of anaconda in previous steps of this guide you will need to make the following edits:
-
-In droid/franka change the word anaconda to minicode in the scripts `launch_gripper.sh` and `launch_robot.sh`. Also change the paths to be absolute. Repeat for the `launch_server.sh` file in `scripts/server`
+`launch_robot.sh` and `launch_gripper.sh` use the server's Python interpreter; no Conda paths need editing. If using `scripts/server/launch_server.sh`, update its Conda path for your installation and add the required server arguments to its `python run_server.py` command.
 
 
 # Testing/Validating Entire Setup
@@ -277,10 +273,10 @@ In order to validate your device setup we will attempt to collect a trajectory. 
 
 ```bash
 conda activate polymetis-local
-python scripts/server/run_server.py
+python scripts/server/run_server.py --robot-ip 172.16.0.2 --robot-type panda
 ```
 
-With the control server running on the NUC, run the script for testing trajectory collection with:
+Replace the IP and robot type with your hardware settings. With the control server running on the NUC, run the script for testing trajectory collection with:
 
 ```bash
 conda activate robot
