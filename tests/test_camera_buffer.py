@@ -22,7 +22,7 @@ def reader(monkeypatch):
     cleanup = threading.Event()
     cameras = {}
     for serial in ("side", "wrist"):
-        camera = SimpleNamespace(serial_number=serial, is_hand_camera=serial == "wrist",
+        camera = SimpleNamespace(serial_number=serial, is_hand_camera=serial == "wrist", camera_fps=30,
                                  high_res_calibration=False, frames=Queue(), entered=threading.Event(),
                                  failed=threading.Event(), reading=False)
 

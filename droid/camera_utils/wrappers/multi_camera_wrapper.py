@@ -15,7 +15,9 @@ class MultiCameraWrapper:
     _MAX_FRAME_AGE_MS = 250
     _FRAME_TIMEOUT_SECONDS = 10
 
-    def __init__(self, camera_kwargs={}, camera_serials=None, wrist_camera_serial=None, camera_views=None):
+    def __init__(self, camera_kwargs={}, camera_serials=None, wrist_camera_serial=None, camera_views=None,
+                 image_processor=None):
+        self._image_processor = image_processor
         self._capture_condition = threading.Condition()
         self._capture_thread = None
         self._fresh_after_ms = 0
@@ -152,18 +154,26 @@ class MultiCameraWrapper:
                 return
             self._latest = self._capture_error = None
             self._capture_stopping = False
+            # One snapshot needs every active camera, so pace it at the slowest FPS.
+            self._capture_interval = max(
+                (1 / cam.camera_fps for cam in self.camera_dict.values() if cam.is_running()), default=0
+            )
             self._capture_thread = threading.Thread(target=self._capture, name="camera-bg-reader", daemon=True)
             self._capture_thread.start()
 
     def _capture(self):
         with ThreadPoolExecutor(max_workers=max(1, len(self.camera_dict))) as executor:
+            next_capture = time.monotonic()
             while True:
                 with self._capture_condition:
                     if self._capture_stopping:
                         return
-                started = time.monotonic()
                 try:
                     data, timestamps = self._read_cameras_blocking(executor)
+                    if self._image_processor is not None:
+                        data["prepared_images"] = {
+                            key: self._image_processor(image) for key, image in data["image"].items()
+                        }
                     frame_times = [timestamps[cam_id + "_frame_received"]
                                    for cam_id, camera in self.camera_dict.items() if camera.is_running()]
                     snapshot = (data, timestamps, min(frame_times), max(frame_times))
@@ -178,9 +188,11 @@ class MultiCameraWrapper:
                         return
                     self._latest = snapshot
                     self._capture_condition.notify_all()
-                    # Avoid retrieving the same SDK frame faster than 30 Hz.
+                    # Avoid accumulating wake-up jitter or catching up after a slow read.
+                    now = time.monotonic()
+                    next_capture = max(next_capture + self._capture_interval, now)
                     self._capture_condition.wait_for(
-                        lambda: self._capture_stopping, timeout=max(0, 1 / 30 - (time.monotonic() - started)))
+                        lambda: self._capture_stopping, timeout=next_capture - now)
 
     def stop_background_reading(self):
         if self._capture_thread is None:

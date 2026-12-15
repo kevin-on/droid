@@ -105,13 +105,14 @@ def test_requested_capture_settings_and_only_selected_eyes(cameras, eyes, launch
     views = dict(zip(("38651013", "15577469"), ([eye] for eye in eyes)))
     settings = {
         "varied_camera": {"capture_resolution": "1080p", "camera_fps": 15},
-        "hand_camera": {"capture_resolution": "720p", "camera_fps": 15},
+        "hand_camera": {"capture_resolution": "720p", "camera_fps": 30},
     }
     env = RobotEnv(camera_kwargs=settings, camera_views=views,
                    camera_serials=list(views), wrist_camera_serial="15577469",
                    robot_server_ip="test-nuc", robot_server_port=4243, launch_controller=launch)
     observations, _ = env.read_cameras()
     env.camera_reader.disable_cameras()
+    assert env.camera_reader._capture_interval == 1 / 15
     env._robot.server.connect.assert_called_once_with("tcp://test-nuc:4243")
     env._robot.server.launch_robot.assert_called_once_with()
     assert env._robot.server.launch_controller.call_count == int(launch)
@@ -121,7 +122,7 @@ def test_requested_capture_settings_and_only_selected_eyes(cameras, eyes, launch
         serial = str(camera.params.serial)
         wrist = serial == "15577469"
         assert camera.params.camera_resolution == ("720p" if wrist else "1080p")
-        assert camera.params.camera_fps == 15
+        assert camera.params.camera_fps == (30 if wrist else 15)
         assert camera.params.depth_mode == "none"
         assert camera.params.enable_right_side_measure is False
         assert set(camera.retrieved) == {views[serial][0].upper()}
@@ -141,7 +142,9 @@ def test_capture_settings_are_per_camera_and_reopen_when_changed(cameras):
     assert len(SDK.opened) == 1
     camera.set_reading_parameters(image_views=["right"], capture_resolution="1080p", camera_fps=15)
     camera.set_trajectory_mode()
-    camera.read_camera()
+    images, _ = camera.read_camera()
+    camera._right_img.data.fill(0)  # The SDK can reuse its Mat as soon as read_camera returns.
+    np.testing.assert_array_equal(images["image"]["38651013_right"], 29)
     assert SDK.opened[0].closed
     assert len(SDK.opened) == 2
     assert (SDK.opened[1].params.camera_resolution, SDK.opened[1].params.camera_fps) == ("1080p", 15)

@@ -170,7 +170,8 @@ class ZedCamera:
             raise RuntimeError("Camera Failed To Open")
 
         # Save Intrinsics #
-        self.latency = int(2.5 * (1e3 / sl_params.camera_fps))
+        self.camera_fps = sl_params.camera_fps
+        self.latency = int(2.5 * (1e3 / self.camera_fps))
         calib_params = self._cam.get_camera_information().camera_configuration.calibration_parameters
         self._intrinsics = {
             self.serial_number + "_left": self._process_intrinsics(calib_params.left_cam),
