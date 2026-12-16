@@ -74,6 +74,7 @@ def cameras(monkeypatch):
         def retrieve_image(self, frame, view, **_):
             self.retrieved.append(view)
             frame.data = np.full((2, 3, 3), {"LEFT": 17, "RIGHT": 29, "SIDE_BY_SIDE": 41}[view], np.uint8)
+            return 0
 
         def retrieve_measure(self, *_args, **_kwargs):
             raise AssertionError("RGB-only profiles must not retrieve depth")
@@ -159,3 +160,86 @@ def test_failed_grab_reports_camera_and_sdk_error(cameras):
     SDK.opened[0].grab = lambda _: "CAMERA_NOT_DETECTED"
     with pytest.raises(RuntimeError, match="ZED 38651013 grab failed: CAMERA_NOT_DETECTED"):
         camera.read_camera()
+
+
+@pytest.mark.parametrize("settings,view", [
+    ({"image_views": ["left"]}, "LEFT"),
+    ({"image_views": ["right"]}, "RIGHT"),
+    ({"concatenate_images": True}, "SIDE_BY_SIDE"),
+])
+def test_retrieve_failure_cannot_reuse_previous_image(cameras, settings, view):
+    ZedCamera, _, SDK = cameras
+    camera = ZedCamera(SimpleNamespace(serial_number=38651013))
+    camera.set_reading_parameters(**settings)
+    camera.set_trajectory_mode()
+    camera.read_camera()  # The SDK Mat still contains this frame if the next retrieval fails.
+    SDK.opened[0].retrieve_image = lambda *args, **kwargs: "SDK_ERROR"
+    with pytest.raises(RuntimeError, match=f"38651013 {view} retrieve_image failed: SDK_ERROR"):
+        camera.read_camera()
+
+
+@pytest.mark.parametrize("settings", [
+    {"image_views": []}, {"image_views": ["left", "left"]}, {"image_views": ["other"]},
+    {"capture_resolution": "2k"}, {"camera_fps": 10}, {"capture_resolution": "1080p", "camera_fps": 60},
+])
+def test_invalid_capture_settings(cameras, settings):
+    ZedCamera, _, _ = cameras
+    camera = ZedCamera(SimpleNamespace(serial_number=38651013))
+    with pytest.raises(ValueError):
+        camera.set_reading_parameters(**settings)
+
+
+def test_depth_changes_reopen_camera(cameras):
+    ZedCamera, _, SDK = cameras
+    camera = ZedCamera(SimpleNamespace(serial_number=38651013))
+    for depth in (False, True, False):
+        camera.set_reading_parameters(depth=depth)
+        camera.set_trajectory_mode()
+        assert SDK.opened[-1].params.enable_right_side_measure is depth
+        assert (getattr(SDK.opened[-1].params, "depth_mode", None) == "none") is not depth
+    assert len(SDK.opened) == 3
+
+
+def test_selected_views_limit_devices_and_use_static_side_settings(cameras):
+    _, RobotEnv, SDK = cameras
+    env = RobotEnv(camera_serials=[29838012, 12841040, 999], wrist_camera_serial=12841040,
+                   camera_views={29838012: ["left"]}, camera_kwargs={"static_camera": {"camera_fps": 15}},
+                   image_processor=lambda image: image + 1)
+    try:
+        observations, _ = env.read_cameras()
+        assert [(cam.params.serial, cam.params.camera_fps) for cam in SDK.opened] == [(29838012, 15)]
+        assert env.camera_type_dict == {"29838012": 1}
+        image, _ = env.camera_reader.snapshot("29838012_left", after_ms=122)
+        np.testing.assert_array_equal(image, 17)
+        np.testing.assert_array_equal(observations["prepared_images"]["29838012_left"], 18)
+    finally:
+        env.camera_reader.disable_cameras()
+
+
+@pytest.mark.parametrize("serials,views,error", [
+    ([29838012], None, "wrist"),
+    ([29838012, 12841040], {"38651013": ["right"]}, "camera_serials"),
+    ([999, 12841040], None, "not found"),
+    ([12841040, "12841040"], None, "distinct"),
+])
+def test_invalid_camera_selection_opens_no_cameras(cameras, serials, views, error):
+    _, RobotEnv, SDK = cameras
+    with pytest.raises(ValueError, match=error):
+        RobotEnv(camera_serials=serials, wrist_camera_serial=12841040, camera_views=views)
+    assert not SDK.opened
+
+
+def test_inactive_camera_needs_no_timestamp_and_only_this_wrist_moves(cameras, monkeypatch):
+    _, RobotEnv, _ = cameras
+    monkeypatch.setattr(sys.modules[RobotEnv.__module__], "change_pose_frame", lambda pose, state: pose + state)
+    env = RobotEnv(camera_serials=[29838012, 12841040], wrist_camera_serial=12841040,
+                   camera_kwargs={"varied_camera": {"image": False, "camera_fps": 15}})
+    try:
+        _, stamps = env.read_cameras()
+        assert "12841040_frame_received" in stamps and "29838012_frame_received" not in stamps
+        assert env.camera_reader._capture_interval == 1 / 30
+        env.calibration_dict = {"15577469_right": 1, "29838012_left": 2, "12841040_right": 3, "128410401_left": 4}
+        result = env.get_camera_extrinsics({"cartesian_position": 10})
+        assert result == {**env.calibration_dict, "12841040_right": 13, "12841040_right_gripper_offset": 3}
+    finally:
+        env.camera_reader.disable_cameras()

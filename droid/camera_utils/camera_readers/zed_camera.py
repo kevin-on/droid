@@ -17,6 +17,8 @@ def gather_zed_cameras(camera_serials=None, wrist_camera_serial=None):
     try:
         cameras = sl.Camera.get_device_list()
     except NameError:
+        if camera_serials is not None:
+            raise RuntimeError("ZED SDK is required for the selected cameras")
         return []
 
     if camera_serials is not None:
@@ -85,24 +87,33 @@ class ZedCamera:
         capture_resolution=None,
         camera_fps=None,
     ):
-        # Non-Permenant Values #
+        if image_views is None:
+            image_views = ("left",) if left_only else ("left", "right")
+        views = tuple(image_views)
+        if not views or len(set(views)) != len(views) or not set(views) <= {"left", "right"}:
+            raise ValueError("image_views must select left, right, or both")
+        resolutions = {"720p": sl.RESOLUTION.HD720, "1080p": sl.RESOLUTION.HD1080}
+        params = dict(standard_params)
+        if capture_resolution is not None:
+            if capture_resolution not in resolutions:
+                raise ValueError("capture_resolution must be 720p or 1080p")
+            params["camera_resolution"] = resolutions[capture_resolution]
+        if camera_fps is not None:
+            if camera_fps not in (15, 30, 60) or (capture_resolution == "1080p" and camera_fps == 60):
+                raise ValueError("Unsupported camera FPS for this resolution")
+            params["camera_fps"] = camera_fps
+
+        # Depth is set when the SDK opens the camera, outside the resolution/FPS parameters.
+        if self._current_params is not None and (self.depth, self.pointcloud) != (depth, pointcloud):
+            self._current_params = None
         self.traj_image = image
         self.traj_concatenate_images = concatenate_images
         self.traj_resolution = resolution
-
-        # Permenant Values #
         self.depth = depth
         self.pointcloud = pointcloud
         self.resize_func = resize_func_map[resize_func]
-        self.image_views = tuple(image_views) if image_views is not None else (
-            ("left",) if left_only else ("left", "right"))
-        self.traj_camera_params = dict(standard_params)
-        if capture_resolution is not None:
-            self.traj_camera_params["camera_resolution"] = {
-                "720p": sl.RESOLUTION.HD720, "1080p": sl.RESOLUTION.HD1080,
-            }[capture_resolution]
-        if camera_fps is not None:
-            self.traj_camera_params["camera_fps"] = camera_fps
+        self.image_views = views
+        self.traj_camera_params = params
 
     ### Camera Modes ###
     def set_calibration_mode(self):
@@ -199,7 +210,10 @@ class ZedCamera:
         self._cam.disable_recording()
 
     ### Basic Camera Utilities ###
-    def _process_frame(self, frame):
+    def _retrieve_image(self, frame, view):
+        status = self._cam.retrieve_image(frame, view, resolution=self.zed_resolution)
+        if status != sl.ERROR_CODE.SUCCESS:
+            raise RuntimeError(f"ZED {self.serial_number} {view} retrieve_image failed: {status}")
         frame = deepcopy(frame.get_data())
         if len(frame.shape) == 3 and frame.shape[2] == 4:
             frame = cv2.cvtColor(frame, cv2.COLOR_RGBA2RGB)
@@ -229,15 +243,13 @@ class ZedCamera:
 
         if self.image:
             if self.concatenate_images:
-                self._cam.retrieve_image(self._sbs_img, sl.VIEW.SIDE_BY_SIDE, resolution=self.zed_resolution)
-                data_dict["image"] = {self.serial_number: self._process_frame(self._sbs_img)}
+                data_dict["image"] = {self.serial_number: self._retrieve_image(self._sbs_img, sl.VIEW.SIDE_BY_SIDE)}
             else:
                 data_dict["image"] = {}
                 for eye in self.image_views:
                     frame, view = {"left": (self._left_img, sl.VIEW.LEFT),
                                    "right": (self._right_img, sl.VIEW.RIGHT)}[eye]
-                    self._cam.retrieve_image(frame, view, resolution=self.zed_resolution)
-                    data_dict["image"][self.serial_number + "_" + eye] = self._process_frame(frame)
+                    data_dict["image"][self.serial_number + "_" + eye] = self._retrieve_image(frame, view)
         if self.depth:
         	self._cam.retrieve_measure(self._left_depth, sl.MEASURE.DEPTH, resolution=self.zed_resolution)
         	self._cam.retrieve_measure(self._right_depth, sl.MEASURE.DEPTH_RIGHT, resolution=self.zed_resolution)

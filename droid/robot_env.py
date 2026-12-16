@@ -54,6 +54,11 @@ class RobotEnv(gym.Env):
         self.DoF = 7 if ('cartesian' in action_space) else 8
         self.control_hz = 30
 
+        self.hand_camera_id = hand_camera_id if wrist_camera_serial is None else str(wrist_camera_serial)
+        if camera_serials is not None:
+            if not self.hand_camera_id or self.hand_camera_id not in map(str, camera_serials):
+                raise ValueError("camera_serials must include the configured wrist camera")
+
         if robot_server_ip is None:
             from franka.robot import FrankaRobot
 
@@ -63,12 +68,13 @@ class RobotEnv(gym.Env):
 
         # Create Cameras
         self.camera_reader = MultiCameraWrapper(
-            camera_kwargs, camera_serials, wrist_camera_serial, camera_views, image_processor=image_processor
+            camera_kwargs, camera_serials, self.hand_camera_id, camera_views, image_processor=image_processor
         )
         self.calibration_dict = load_calibration_info()
-        self.camera_type_dict = (camera_type_dict if camera_serials is None else
-                                {str(serial): 0 if str(serial) == str(wrist_camera_serial) else 1
-                                 for serial in camera_serials})
+        self.camera_type_dict = camera_type_dict
+        if camera_serials is not None or camera_views is not None:
+            self.camera_type_dict = {serial: 0 if cam.is_hand_camera else 1
+                                     for serial, cam in self.camera_reader.camera_dict.items()}
 
         # # Reset Robot
         # if do_reset:
@@ -132,10 +138,10 @@ class RobotEnv(gym.Env):
         return state_dict, timestamp_dict
 
     def get_camera_extrinsics(self, state_dict):
-        # Adjust gripper camere by current pose
+        # Only this robot's wrist camera moves with the gripper.
         extrinsics = deepcopy(self.calibration_dict)
         for cam_id in self.calibration_dict:
-            if hand_camera_id not in cam_id:
+            if not self.hand_camera_id or cam_id.split("_", 1)[0] != self.hand_camera_id:
                 continue
             gripper_pose = state_dict["cartesian_position"]
             extrinsics[cam_id + "_gripper_offset"] = extrinsics[cam_id]

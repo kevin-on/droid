@@ -154,12 +154,25 @@ def calibrate_camera(
     assert pause_time > (camera.latency / 1000)
 
     # Select Proper Calibration Procedure #
-    hand_camera = camera.serial_number == hand_camera_id
+    hand_camera = camera.is_hand_camera
     intrinsics_dict = camera.get_intrinsics()
     if hand_camera:
         calibrator = HandCameraCalibrator(intrinsics_dict)
     else:
         calibrator = ThirdPersonCameraCalibrator(intrinsics_dict)
+
+    def read_calibration_images(sample_pose=None):
+        # Only replace images in the calibration preview, never in the shared camera buffer.
+        obs, _ = env.read_cameras()
+        images = {key: image for key, image in obs["image"].items() if key.split("_", 1)[0] == camera_id}
+        preview = obs["image"].copy()
+        for key, image in images.items():
+            if sample_pose is not None:
+                calibrator.add_sample(key, deepcopy(image), sample_pose.copy())
+            preview[key] = calibrator.augment_image(key, image)
+        if obs_pointer is not None:
+            obs_pointer.update(obs, image=preview)
+        return images
 
     if reset_robot:
         env.reset()
@@ -172,14 +185,7 @@ def calibrate_camera(
 
         # Get Observation #
         state, _ = env.get_state()
-        cam_obs, _ = env.read_cameras()
-
-        for full_cam_id in cam_obs["image"]:
-            if camera_id not in full_cam_id:
-                continue
-            cam_obs["image"][full_cam_id] = calibrator.augment_image(full_cam_id, cam_obs["image"][full_cam_id])
-        if obs_pointer is not None:
-            obs_pointer.update(cam_obs)
+        read_calibration_images()
 
         # Get Action #
         action = controller.forward({"robot_state": state})
@@ -225,21 +231,7 @@ def calibrate_camera(
         if take_picture:
             time.sleep(pause_time)
         state, _ = env.get_state()
-        cam_obs, _ = env.read_cameras()
-
-        # Add Sample + Augment Images #
-        for full_cam_id in cam_obs["image"]:
-            if camera_id not in full_cam_id:
-                continue
-            if take_picture:
-                img = deepcopy(cam_obs["image"][full_cam_id])
-                pose = state["cartesian_position"].copy()
-                calibrator.add_sample(full_cam_id, img, pose)
-            cam_obs["image"][full_cam_id] = calibrator.augment_image(full_cam_id, cam_obs["image"][full_cam_id])
-
-        # Update Obs Pointer #
-        if obs_pointer is not None:
-            obs_pointer.update(cam_obs)
+        images = read_calibration_images(state["cartesian_position"] if take_picture else None)
 
         # Move To Desired Next Pose #
         calib_pose = calibration_traj(i * step_size, hand_camera=hand_camera)
@@ -260,9 +252,7 @@ def calibrate_camera(
         i += 1
 
     # SAVE INTO A JSON
-    for full_cam_id in cam_obs["image"]:
-        if camera_id not in full_cam_id:
-            continue
+    for full_cam_id in images:
         success = calibrator.is_calibration_accurate(full_cam_id)
         if not success:
             return False

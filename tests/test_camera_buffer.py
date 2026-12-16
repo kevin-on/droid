@@ -23,7 +23,7 @@ def reader(monkeypatch):
     cameras = {}
     for serial in ("side", "wrist"):
         camera = SimpleNamespace(serial_number=serial, is_hand_camera=serial == "wrist", camera_fps=30,
-                                 high_res_calibration=False, frames=Queue(), entered=threading.Event(),
+                                 high_res_calibration=False, skip_reading=False, frames=Queue(), entered=threading.Event(),
                                  failed=threading.Event(), reading=False)
 
         def read(camera=camera):
@@ -176,3 +176,42 @@ def test_error_is_prompt_but_sdk_mutations_wait_for_sibling_and_restart_clears_e
         camera.frames.put(frame(serial, 2, 1001))
     result, _ = wrapper.read_cameras()
     assert all(np.all(image == 2) for image in result["image"].values())
+
+
+def test_snapshot_uses_only_requested_timestamp_and_owns_raw_image(reader):
+    wrapper, cameras = reader
+    cameras["side"].frames.put(frame("side", 1, 1001))
+    cameras["wrist"].frames.put(frame("wrist", 2, 1000))
+    data, original_stamps = wrapper.read_cameras()
+    image, stamps = wrapper.snapshot("side_left", after_ms=1000, timeout=1)
+    assert stamps["side_frame_received"] == 1001
+    assert stamps["buffer_sequence"] == 1
+    image[:] = 5
+    stamps.clear()
+    np.testing.assert_array_equal(data["image"]["side_left"], 1)
+    assert original_stamps["side_frame_received"] == 1001
+    with pytest.raises(TimeoutError):
+        wrapper.snapshot("wrist_left", after_ms=1000, timeout=0.02)
+    with pytest.raises(RuntimeError, match="unavailable"):
+        wrapper.snapshot("side_right", after_ms=0)
+    assert wrapper.read_cameras()[0] is data  # Snapshot never advanced the rollout boundary.
+
+
+def test_snapshot_respects_reset_and_does_not_restart_producer(reader):
+    wrapper, cameras = reader
+    for serial, camera in cameras.items():
+        camera.frames.put(frame(serial, 1))
+    wrapper.read_cameras()
+    wrapper.require_fresh(1000)
+    with pytest.raises(TimeoutError):
+        wrapper.snapshot("side_left", after_ms=999, timeout=0.02)
+    for serial, camera in cameras.items():
+        camera.frames.put(frame(serial, 2, 1001))
+    image, _ = wrapper.snapshot("side_left", after_ms=999, timeout=1)
+    np.testing.assert_array_equal(image, 2)
+    for serial, camera in cameras.items():
+        camera.frames.put(frame(serial, 3, 1002))
+    wrapper.stop_background_reading()
+    with pytest.raises(RuntimeError, match="unavailable"):
+        wrapper.snapshot("side_left", after_ms=0)
+    assert wrapper._capture_thread is None
