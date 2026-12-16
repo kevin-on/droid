@@ -148,25 +148,62 @@ pip install dm-robotics-controllers==0.5.0 --no-deps
 
 ### Robot server configuration
 
-Set `sudo_password` in `droid/misc/parameters.py` for controller launch. Run the server in the environment with Polymetis and DROID installed. The arm and gripper launchers use the same interpreter. `--robot-type` selects both the IK model and the bundled Hydra configuration in `config/panda` (default) or `config/fr3`. Leave the installed Polymetis YAML files unchanged.
+The EXPO NUC uses one foreground session for R0, R1 or both. Use a dedicated
+terminal on the eight-CPU host with cgroup v1 cpusets, systemd and `eno1`.
+From the DROID root, point `DROID_PYTHON` at the Polymetis environment and
+use the same robot profiles as the workstation.
 
 ```bash
-# Standalone Panda
-python scripts/server/run_server.py --control-config config/control/default.json \
-  --robot-ip 172.16.0.2 --robot-type panda
-
-# EXPO, one server per robot using the same profile as the workstation
-python scripts/server/run_server.py --control-config config/control/experiment.json \
-  --robot-config ../expo-ft/configs/robots/robot-0.json
+export DROID_PYTHON=/home/iliad/kevin/envs/droid/bin/python
+robots=../expo-ft/configs/robots
+scripts/server/launch.sh --control-config config/control/experiment.json \
+  --robot-config "$robots/robot-0.json" "$robots/robot-1.json"
 ```
 
-`--control-config` selects the IK frequency, maximum move time, gripper speed and force. Standalone uses 30 Hz, 10 s, 0.1 and 70.0. EXPO uses 15 Hz, 4 s, 0.05 and 0.1. The EXPO task sets the rollout frequency separately.
+For one arm, pass only its JSON. The launcher uses `robot_id` regardless of
+argument order. R0 reserves CPUs 2 and 6, R1 reserves 3 and 7. All remaining
+CPUs handle other userspace processes and general IRQs. The eno1 IRQ runs on
+CPU 5. This affects the whole NUC. The launcher checks cpusets, affinity,
+ports and gripper devices before changing the host.
 
-The NUC reads `robot_server_port`, `robot_ip`, `robot_port`, `gripper_device` and `gripper_port` from the robot JSON. Explicit `--zerorpc-port`, `--robot-ip`, `--robot-port`, `--gripper-comport` and `--gripper-port` override those fields.
+Wait for `Ready` before connecting from the WS. The launcher owns the arm and
+gripper controllers and starts each ZeroRPC server as the invoking user.
+A WS reconnect reuses the running controllers. Logs are under `/run/droid-nuc/`
+during the session. Ctrl+C stops all selected arms. systemd stops the unit's
+children and restores CPU and IRQ settings on exit, including a failed startup.
+Only run one session at a time. Use `sudo systemctl stop droid-nuc` from
+another terminal if needed.
+
+The launcher prompts for sudo if needed or reads `DROID_SUDO_PASSWORD` from
+the environment. Keep credentials out of profiles. The NUC reads
+`robot_server_port`, `robot_ip`, `robot_port`, `gripper_device` and
+`gripper_port`. `--robot-type` selects the IK model and bundled Hydra files in
+`config/panda` (default) or `config/fr3`. Leave the installed Polymetis YAML
+files unchanged.
+
+### Standalone server
+
+The standalone server keeps WS-triggered controller startup and manages only
+its own process groups. It leaves CPU and IRQ settings alone. Run it in the
+Polymetis environment. `DROID_SUDO_PASSWORD` overrides the local
+`sudo_password` in `droid/misc/parameters.py`.
+
+```bash
+python scripts/server/run_server.py --control-config config/control/default.json \
+  --robot-ip 172.16.0.2 --robot-type panda
+```
+
+It also accepts one `--robot-config` file. Explicit `--zerorpc-port`, `--robot-ip`,
+`--robot-port`, `--gripper-comport` and `--gripper-port` override profile values.
+
+Both launch paths require `--control-config`. The settings are IK frequency,
+maximum move time, gripper speed and force. Standalone defaults are 30 Hz,
+10 s, 0.1 and 70.0. EXPO uses 15 Hz, 4 s, 0.05 and 0.1. The task sets rollout
+frequency separately.
 
 ## Optional: Configure Headless Server
 
-Check the Conda path in `scripts/server/launch_server.sh`. The wrapper forwards the same arguments as `run_server.py`. To start a standalone Panda at boot, use absolute paths in `crontab -e`.
+Set `DROID_PYTHON` or check the fallback Conda path in `scripts/server/launch_server.sh`. The wrapper forwards the same arguments as `run_server.py`. To start a standalone Panda at boot, use absolute paths in `crontab -e`.
 
 ```
 @reboot bash /path/to/droid/scripts/server/launch_server.sh --control-config /path/to/droid/config/control/default.json --robot-type panda --robot-ip 172.16.0.2

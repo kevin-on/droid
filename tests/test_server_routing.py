@@ -33,6 +33,7 @@ def controllers():
             self.pid = 100 + len(processes)
             self.stdin = io.StringIO()
             self.returncode = None
+            self.group_alive = True
             processes.append(self)
 
         def poll(self):
@@ -42,7 +43,15 @@ def controllers():
         assert command[:5] == ["sudo", "-S", "kill", "-TERM", "--"]
         assert kwargs["check"]
         stops.append(command[-1])
-        next(p for p in processes if p.pid == -int(command[-1])).returncode = 0
+        process = next(p for p in processes if p.pid == -int(command[-1]))
+        process.returncode = 0
+        process.group_alive = False
+
+    def probe_group(pid, sig):
+        assert sig == 0
+        if not next(p for p in processes if p.pid == pid).group_alive:
+            raise ProcessLookupError
+        raise PermissionError  # The controller runs as root.
 
     def sleep(seconds):
         clock[0] += seconds
@@ -59,7 +68,8 @@ def controllers():
     path = ROOT / "droid/franka/robot.py"
     node = next(n for n in ast.parse(path.read_text()).body if isinstance(n, ast.ClassDef))
     namespace = dict(
-        __file__=str(path), os=os, sys=sys, open=open_log, DEFAULT_CONTROL=DEFAULT_CONTROL,
+        __file__=str(path), os=SimpleNamespace(path=os.path, killpg=probe_group), sys=sys,
+        open=open_log, DEFAULT_CONTROL=DEFAULT_CONTROL,
         subprocess=SimpleNamespace(Popen=Process, run=stop, PIPE=subprocess.PIPE, STDOUT=subprocess.STDOUT),
         gevent=SimpleNamespace(sleep=sleep), time=SimpleNamespace(monotonic=lambda: clock[0]),
         sudo_password="local-secret", RobotInterface=interface, GripperInterface=interface,
@@ -90,6 +100,30 @@ def test_two_arms_start_and_stop_only_their_own_controllers(controllers):
     second.kill_controller()
     assert h.stops == ["-103", "-102"]
     assert all(p.poll() is None for p in h.processes[:2])
+
+
+def test_launcher_exited_but_its_child_group_is_alive(controllers):
+    robot = controllers.cls()
+    robot.launch_controller()
+    arm, gripper = controllers.processes
+    arm.returncode = 1
+    gripper.returncode = 0
+    gripper.group_alive = False
+    robot.kill_controller()
+    assert controllers.stops == ["-100"]
+    assert not arm.group_alive and not robot._controller_processes
+
+
+def test_nuc_owned_controllers_survive_ws_reconnect(controllers):
+    robot = controllers.cls(external_controllers=True)
+    robot.get_robot_state = Mock()
+    robot.launch_robot()
+    robot.launch_controller()
+    robot.launch_robot()
+    with pytest.raises(RuntimeError, match="NUC launcher"):
+        robot.kill_controller()
+    assert len(controllers.connections) == 2
+    assert not controllers.processes and not controllers.stops
 
 
 def test_partial_start_rolls_back_only_owned_process(controllers):
@@ -146,6 +180,8 @@ def test_server_routes_cli_and_cleans_up_on_exit(monkeypatch):
     events = []
 
     class Robot:
+        external_controllers = False
+
         def __init__(self, **kwargs):
             events.append(kwargs)
 

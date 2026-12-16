@@ -9,4 +9,4 @@ CONDA_PREFIX=$("$1" -c 'import sys; print(sys.prefix)')
 export CONDA_PREFIX
 export PATH="$(dirname "$1"):$PATH"
 exec "$1" "$(dirname "$1")/launch_robot.py" --config-path="$config_dir" --config-name=launch_robot \
-    "robot_client.executable_cfg.robot_ip=$2" "port=$3"
+    "robot_client.executable_cfg.robot_ip=$2" "port=$3" "${@:5}"

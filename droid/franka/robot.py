@@ -11,12 +11,15 @@ import torch
 from polymetis import GripperInterface, RobotInterface
 
 from droid.misc.control_config import DEFAULT_CONTROL
-from droid.misc.parameters import sudo_password
+from droid.misc.parameters import sudo_password as configured_password
 from droid.misc.subprocess_utils import run_threaded_command
 
 # UTILITY SPECIFIC IMPORTS
 from droid.misc.transformations import add_poses, euler_to_quat, pose_diff, quat_to_euler
 from droid.robot_ik.robot_ik_solver import RobotIKSolver
+
+
+sudo_password = os.environ.get("DROID_SUDO_PASSWORD", configured_password)
 
 
 class FrankaRobot:
@@ -28,6 +31,7 @@ class FrankaRobot:
         gripper_port=50052,
         robot_type="panda",
         *,
+        external_controllers=False,
         ik_control_hz=DEFAULT_CONTROL["ik_control_hz"],
         move_time_max=DEFAULT_CONTROL["move_time_max"],
         gripper_speed=DEFAULT_CONTROL["gripper_speed"],
@@ -42,10 +46,15 @@ class FrankaRobot:
         self.gripper_comport = gripper_comport
         self.gripper_port = gripper_port
         self.robot_type = robot_type
+        self.external_controllers = external_controllers
         self._controller_processes = []
         self._server_launched = False
 
     def launch_controller(self):
+        if self.external_controllers:
+            # Older WS clients request a launch on every connection.
+            self.get_robot_state()
+            return
         self.kill_controller()
         dir_path = os.path.dirname(os.path.realpath(__file__))
         launches = (
@@ -79,6 +88,8 @@ class FrankaRobot:
             raise
 
     def launch_robot(self):
+        if self.external_controllers and hasattr(self, "_robot"):
+            return
         self._robot = self._connect_with_retry(
             lambda: RobotInterface(ip_address="localhost", port=self.robot_port)
         )
@@ -107,19 +118,31 @@ class FrankaRobot:
                 gevent.sleep(1)
 
     def kill_controller(self):
-        # A server only owns the process groups it launched, never the other arm.
+        if self.external_controllers:
+            raise RuntimeError("Stop the session with the NUC launcher")
+        # Keep a failed stop in the list so a caller can retry it. No unrelated
+        # arm, gripper, or pre-existing controller is selected for termination.
         while self._controller_processes:
             process = self._controller_processes[-1]
-            if process.poll() is None:
-                subprocess.run(
-                    ["sudo", "-S", "kill", "-TERM", "--", f"-{process.pid}"],
-                    input=sudo_password + "\n", text=True, check=True, timeout=10,
-                )
-                deadline = time.monotonic() + 10
-                while process.poll() is None:
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError(f"Controller process group {process.pid} did not stop")
-                    gevent.sleep(0.05)
+            deadline = time.monotonic() + 10
+            terminated = False
+            while True:
+                process.poll()  # Reap the launcher; its children may still be running.
+                try:
+                    os.killpg(process.pid, 0)
+                except ProcessLookupError:
+                    break
+                except PermissionError:
+                    pass  # A live controller group may belong to root.
+                if not terminated:
+                    subprocess.run(
+                        ["sudo", "-S", "kill", "-TERM", "--", f"-{process.pid}"],
+                        input=sudo_password + "\n", text=True, check=True, timeout=10,
+                    )
+                    terminated = True
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"Controller process group {process.pid} did not stop")
+                gevent.sleep(0.05)
             self._controller_processes.pop()
         self._server_launched = False
 
