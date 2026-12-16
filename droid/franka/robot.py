@@ -10,6 +10,7 @@ import numpy as np
 import torch
 from polymetis import GripperInterface, RobotInterface
 
+from droid.misc.control_config import DEFAULT_CONTROL
 from droid.misc.parameters import sudo_password
 from droid.misc.subprocess_utils import run_threaded_command
 
@@ -19,8 +20,23 @@ from droid.robot_ik.robot_ik_solver import RobotIKSolver
 
 
 class FrankaRobot:
-    def __init__(self, robot_ip="172.16.0.2", robot_port=50051,
-                 gripper_comport="/dev/ttyUSB0", gripper_port=50052, robot_type="panda"):
+    def __init__(
+        self,
+        robot_ip="172.16.0.2",
+        robot_port=50051,
+        gripper_comport="/dev/ttyUSB0",
+        gripper_port=50052,
+        robot_type="panda",
+        *,
+        ik_control_hz=DEFAULT_CONTROL["ik_control_hz"],
+        move_time_max=DEFAULT_CONTROL["move_time_max"],
+        gripper_speed=DEFAULT_CONTROL["gripper_speed"],
+        gripper_force=DEFAULT_CONTROL["gripper_force"],
+    ):
+        self.ik_control_hz = ik_control_hz
+        self.move_time_max = move_time_max
+        self.gripper_speed = gripper_speed
+        self.gripper_force = gripper_force
         self.robot_ip = robot_ip
         self.robot_port = robot_port
         self.gripper_comport = gripper_comport
@@ -33,16 +49,18 @@ class FrankaRobot:
         self.kill_controller()
         dir_path = os.path.dirname(os.path.realpath(__file__))
         launches = (
-            ("launch_robot.sh", self.robot_ip, self.robot_port, "robot"),
-            ("launch_gripper.sh", self.gripper_comport, self.gripper_port, "gripper"),
+            ("launch_robot.sh", [self.robot_ip, str(self.robot_port), self.robot_type],
+             f"/tmp/droid_robot_{self.robot_port}.log"),
+            ("launch_gripper.sh", [self.gripper_comport, str(self.gripper_port)],
+             f"/tmp/droid_gripper_{self.gripper_port}.log"),
         )
         try:
-            for script, address, port, kind in launches:
+            for script, args, log_path in launches:
                 # Use this environment's interpreter, and drain output to a per-arm log.
-                with open(f"/tmp/droid_{kind}_{port}.log", "ab") as log:
+                with open(log_path, "ab") as log:
                     process = subprocess.Popen(
                         ["sudo", "-S", "bash", os.path.join(dir_path, script),
-                         sys.executable, address, str(port)],
+                         sys.executable, *args],
                         stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
                         text=True, start_new_session=True,
                     )
@@ -52,9 +70,9 @@ class FrankaRobot:
                 finally:
                     process.stdin.close()
             gevent.sleep(5)
-            for process, (_, _, port, kind) in zip(self._controller_processes, launches):
+            for process, (_, _, log_path) in zip(self._controller_processes, launches):
                 if process.poll() is not None:
-                    raise RuntimeError(f"Controller launcher exited; check /tmp/droid_{kind}_{port}.log")
+                    raise RuntimeError(f"Controller launcher exited; check {log_path}")
             self._server_launched = True
         except BaseException:
             self.kill_controller()
@@ -74,7 +92,7 @@ class FrankaRobot:
 
         self._gripper = self._connect_with_retry(connect_gripper)
         self._max_gripper_width = self._gripper.metadata.max_width
-        self._ik_solver = RobotIKSolver(robot_type=self.robot_type)
+        self._ik_solver = RobotIKSolver(robot_type=self.robot_type, control_hz=self.ik_control_hz)
         self._controller_not_loaded = False
 
     @staticmethod
@@ -123,8 +141,10 @@ class FrankaRobot:
             pos = torch.Tensor(command[:3])
             quat = torch.Tensor(euler_to_quat(command[3:6]))
             curr_joints = self._robot.get_joint_positions()
-            desired_joints = self._robot.solve_inverse_kinematics(pos, quat, curr_joints)
-            self.update_joints(desired_joints, velocity=False, blocking=True)
+            desired_joints, success = self._robot.solve_inverse_kinematics(pos, quat, curr_joints)
+            if not success:
+                raise RuntimeError("Inverse kinematics failed for requested Cartesian pose")
+            self.update_joints(desired_joints.tolist(), velocity=False, blocking=True)
         else:
             if not velocity:
                 curr_pose = self.get_ee_pose()
@@ -164,10 +184,10 @@ class FrankaRobot:
 
         if blocking:
             if self._robot.is_running_policy():
-                self._robot.terminate_current_policy()
+                self._robot.terminate_current_policy(return_log=False)
             try:
                 time_to_go = self.adaptive_time_to_go(command)
-                self._robot.move_to_joint_positions(command, time_to_go=time_to_go)
+                self._robot.move_to_joint_positions(command, time_to_go=time_to_go, blocking=True, return_log=False)
             except grpc.RpcError:
                 pass
 
@@ -182,7 +202,8 @@ class FrankaRobot:
             command = gripper_delta + self.get_gripper_position()
 
         command = float(np.clip(command, 0, 1))
-        self._gripper.goto(width=self._max_gripper_width * (1 - command), speed=0.05, force=0.1, blocking=blocking)
+        self._gripper.goto(width=self._max_gripper_width * (1 - command), speed=self.gripper_speed,
+                           force=self.gripper_force, blocking=blocking)
 
     def add_noise_to_joints(self, original_joints, cartesian_noise):
         original_joints = torch.Tensor(original_joints)
@@ -243,7 +264,9 @@ class FrankaRobot:
 
         return state_dict, timestamp_dict
 
-    def adaptive_time_to_go(self, desired_joint_position, t_min=0, t_max=4):
+    def adaptive_time_to_go(self, desired_joint_position, t_min=0, t_max=None):
+        if t_max is None:
+            t_max = self.move_time_max
         curr_joint_position = self._robot.get_joint_positions()
         displacement = desired_joint_position - curr_joint_position
         time_to_go = self._robot._adaptive_time_to_go(displacement)

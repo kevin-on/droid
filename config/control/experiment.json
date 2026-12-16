@@ -1,0 +1,6 @@
+{
+  "ik_control_hz": 15,
+  "move_time_max": 4,
+  "gripper_speed": 0.05,
+  "gripper_force": 0.1
+}

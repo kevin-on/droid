@@ -17,7 +17,7 @@ Register an Ubuntu Pro account [here](https://ubuntu.com/pro). Note your Ubuntu 
 # Complete parameters
 You will need to add the IP parameters, sudo password, robot type, robot serial number, Ubuntu Pro token and Charuco board paramerers in the [parameters.py](https://github.com/droid-dataset/droid/blob/main/droid/misc/parameters.py) file.
 
-These parameters select setup/container configuration. At runtime, `scripts/server/run_server.py` uses `--robot-ip` and `--robot-type` (defaults `172.16.0.2` and `panda`), overriding the YAML IP and global IK type. Set the arguments in `scripts/server/launch_server.sh` when using its startup path. See the [host guide](../../docs/software-setup/host-installation.md).
+The standalone NUC container uses `ROBOT_IP`, `ROBOT_TYPE` and `config/control/default.json`. For EXPO, supply `--robot-config` and `--control-config` as described in the [host guide](../../docs/software-setup/host-installation.md).
 
 # NUC Setup
 

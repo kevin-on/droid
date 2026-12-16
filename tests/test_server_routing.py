@@ -1,17 +1,23 @@
 """Controller routing and ownership without hardware, sudo, or SDK imports."""
 import ast
 import io
+import json
 import os
 from pathlib import Path
 import runpy
 import subprocess
 import sys
 from types import SimpleNamespace
+from unittest.mock import Mock
 
+import numpy as np
 import pytest
+
+from droid.misc.control_config import DEFAULT_CONTROL, load_control_config
 
 
 ROOT = Path(__file__).resolve().parents[1]
+EXPERIMENT = ROOT / "config/control/experiment.json"
 
 
 @pytest.fixture
@@ -53,7 +59,7 @@ def controllers():
     path = ROOT / "droid/franka/robot.py"
     node = next(n for n in ast.parse(path.read_text()).body if isinstance(n, ast.ClassDef))
     namespace = dict(
-        __file__=str(path), os=os, sys=sys, open=open_log,
+        __file__=str(path), os=os, sys=sys, open=open_log, DEFAULT_CONTROL=DEFAULT_CONTROL,
         subprocess=SimpleNamespace(Popen=Process, run=stop, PIPE=subprocess.PIPE, STDOUT=subprocess.STDOUT),
         gevent=SimpleNamespace(sleep=sleep), time=SimpleNamespace(monotonic=lambda: clock[0]),
         sudo_password="local-secret", RobotInterface=interface, GripperInterface=interface,
@@ -66,16 +72,17 @@ def controllers():
 
 def test_two_arms_start_and_stop_only_their_own_controllers(controllers):
     h = controllers
-    first = h.cls("172.16.0.2", 50053, "/dev/serial/by-id/first", 50054)
+    first = h.cls("172.16.0.2", 50055, "/dev/serial/by-id/first", 50054, **load_control_config(EXPERIMENT))
     second = h.cls("172.16.0.3", 50051, "/dev/serial/by-id/second", 50052, "fr3")
     assert not h.processes
     first.launch_controller()
     second.launch_controller()
     first.launch_robot()
     second.launch_robot()
-    assert [c["port"] for c in h.connections] == [50053, 50054, 50051, 50052]
-    assert h.robot_types == [{"robot_type": "panda"}, {"robot_type": "fr3"}]
-    assert h.processes[0].command[-3:] == [sys.executable, "172.16.0.2", "50053"]
+    assert [c["port"] for c in h.connections] == [50055, 50054, 50051, 50052]
+    assert h.robot_types == [{"robot_type": "panda", "control_hz": 15}, {"robot_type": "fr3", "control_hz": 30}]
+    assert h.processes[0].command[-4:] == [sys.executable, "172.16.0.2", "50055", "panda"]
+    assert h.processes[2].command[-4:] == [sys.executable, "172.16.0.3", "50051", "fr3"]
     assert h.processes[3].command[-3:] == [sys.executable, "/dev/serial/by-id/second", "50052"]
     assert len(set(h.logs)) == 4
     assert all("local-secret" not in " ".join(p.command) for p in h.processes)
@@ -159,24 +166,71 @@ def test_server_routes_cli_and_cleans_up_on_exit(monkeypatch):
     monkeypatch.setitem(sys.modules, "droid.franka.robot", SimpleNamespace(FrankaRobot=Robot))
     monkeypatch.setattr(sys, "argv", ["run_server.py", "--zerorpc-port", "4243", "--robot-ip", "172.16.0.3",
                                     "--robot-port", "50051", "--gripper-port", "50052",
-                                    "--gripper-comport", "/dev/serial/by-id/second", "--robot-type", "fr3"])
+                                    "--gripper-comport", "/dev/serial/by-id/second", "--robot-type", "fr3",
+                                    "--control-config", str(EXPERIMENT)])
     with pytest.raises(RuntimeError, match="finished"):
         runpy.run_path(str(ROOT / "scripts/server/run_server.py"), run_name="__main__")
     assert events == [dict(robot_ip="172.16.0.3", robot_port=50051, gripper_port=50052,
-                           gripper_comport="/dev/serial/by-id/second", robot_type="fr3"),
+                           gripper_comport="/dev/serial/by-id/second", robot_type="fr3", **load_control_config(EXPERIMENT)),
                       "tcp://0.0.0.0:4243", "stop"]
 
 
-@pytest.mark.parametrize("kind,address,port,expected", [
-    ("robot", "172.16.0.3", "50053", ["robot_client=franka_hardware", "robot_client.executable_cfg.robot_ip=172.16.0.3"]),
-    ("gripper", "/dev/serial/by-id/with space", "50054", ["gripper=robotiq_2f", "gripper.comport=/dev/serial/by-id/with space"]),
-])
-def test_launchers_use_supplied_environment_and_arguments(tmp_path, kind, address, port, expected):
-    import json
+def test_server_reads_shared_profile_with_cli_overrides(tmp_path, monkeypatch):
+    profile = tmp_path / "robot.json"
+    profile.write_text(json.dumps(dict(robot_server_port=4243, robot_ip="172.16.0.3", robot_port=50055,
+                                       gripper_device="/dev/serial/by-id/right", gripper_port=50054, bounds=[])))
+    monkeypatch.setitem(sys.modules, "zerorpc", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "droid.franka.robot", SimpleNamespace(FrankaRobot=None))
+    parse = runpy.run_path(str(ROOT / "scripts/server/run_server.py"))["server_config"]
+    args = ["run_server.py", "--robot-config", str(profile)]
+    monkeypatch.setattr(sys, "argv", args)
+    with pytest.raises(SystemExit):
+        parse()
+    args.extend(["--control-config", str(EXPERIMENT), "--robot-port", "50051"])
+    assert parse() == dict(zerorpc_port=4243, robot_ip="172.16.0.3", robot_port=50051, robot_type="panda",
+                           gripper_comport="/dev/serial/by-id/right", gripper_port=50054,
+                           ik_control_hz=15, move_time_max=4, gripper_speed=0.05, gripper_force=0.1)
 
+
+def test_blocking_pose_and_gripper_use_experiment_controls(controllers):
+    controllers.namespace.update(torch=SimpleNamespace(Tensor=np.asarray), np=np, euler_to_quat=Mock())
+    robot = controllers.cls(**load_control_config(EXPERIMENT))
+    arm = robot._robot = Mock()
+    arm.get_joint_positions.return_value = np.zeros(7)
+    arm._adaptive_time_to_go.return_value = 8
+    arm.solve_inverse_kinematics.return_value = (np.ones(7), False)
+    with pytest.raises(RuntimeError, match="Inverse kinematics failed"):
+        robot.update_pose(np.zeros(6), blocking=True)
+    arm.terminate_current_policy.assert_not_called()
+    arm.move_to_joint_positions.assert_not_called()
+
+    arm.solve_inverse_kinematics.return_value = (np.ones(7), True)
+    robot.update_pose(np.zeros(6), blocking=True)
+    arm.terminate_current_policy.assert_called_once_with(return_log=False)
+    arm.move_to_joint_positions.assert_called_once()
+    args, kwargs = arm.move_to_joint_positions.call_args
+    np.testing.assert_array_equal(args[0], np.ones(7))
+    assert kwargs == dict(time_to_go=4, blocking=True, return_log=False)
+    arm.start_cartesian_impedance.assert_called_once_with()
+    robot._gripper = Mock()
+    robot._max_gripper_width = 0.08
+    robot.update_gripper(0.5, velocity=False, blocking=True)
+    robot._gripper.goto.assert_called_once_with(width=0.04, speed=0.05, force=0.1, blocking=True)
+
+
+@pytest.mark.parametrize("kind,arguments,expected", [
+    ("robot", ["172.16.0.3", "50051", model],
+     [f"--config-path={ROOT}/config/{model}", "--config-name=launch_robot",
+      "robot_client.executable_cfg.robot_ip=172.16.0.3", "port=50051"])
+    for model in ("panda", "fr3")
+] + [
+    ("gripper", ["/dev/serial/by-id/with space", "50054"],
+     ["gripper=robotiq_2f", "gripper.comport=/dev/serial/by-id/with space", "port=50054"]),
+])
+def test_launchers_use_supplied_environment_and_arguments(tmp_path, kind, arguments, expected):
     interpreter = tmp_path / "python"
     interpreter.symlink_to(sys.executable)
     (tmp_path / f"launch_{kind}.py").write_text("import json, sys; print(json.dumps(sys.argv[1:]))")
     result = subprocess.run(["bash", str(ROOT / f"droid/franka/launch_{kind}.sh"),
-                             str(interpreter), address, port], capture_output=True, text=True, check=True)
-    assert json.loads(result.stdout) == [*expected, f"port={port}"]
+                             str(interpreter), *arguments], capture_output=True, text=True, check=True)
+    assert json.loads(result.stdout) == expected

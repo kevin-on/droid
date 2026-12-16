@@ -1,3 +1,4 @@
+# @package _global_
 hz: 1000
 use_real_time: true
 exec: franka_panda_client
@@ -14,7 +15,7 @@ robot_client:
     hz: ${hz}
     robot_model_cfg: ${robot_model}
   executable_cfg:
-    robot_ip: "172.16.0.1"
+    robot_ip: ???
     control_ip: ${ip}
     control_port: ${port}
     readonly: false

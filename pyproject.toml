@@ -69,6 +69,14 @@ skip = ["__init__.py"]
 filter_files = true
 py_version = "all"
 
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
 [tool.setuptools.packages.find]
 where = ["."]
 exclude = ["cache"]
+
+[tool.setuptools.package-data]
+config = ["control/*.json", "panda/*.yaml", "fr3/*.yaml"]
+"droid.franka" = ["launch_*.sh"]

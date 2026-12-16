@@ -101,16 +101,14 @@ We will use Conda as the package manager for our python virtual environment. You
 
 Next, we will commence with setting up the Polymetis library. The following [guide](https://facebookresearch.github.io/fairo/polymetis/installation.html#for-advanced-users-developers) details how to build Polymetis, we will be following this guide.
 
-The first step of the linked guide requires you to clone the fairo repository. We have included a pinned version of the library with the DROID main repository as a git submodule. Clone the DROID repository and submodules with the following command:
+For this branch, build the pinned [kevin-on/fairo](https://github.com/kevin-on/fairo/tree/7258138e2460dae53d5a5ae204b4aa63f9d16f54/polymetis) submodule. Its Polymetis API supports blocking moves with `return_log=False`. From the DROID checkout, sync the submodule URL before updating an existing clone.
 
 ```bash
-git clone git@github.com:droid-dataset/droid.git
-# sync and pull submodules
-git submodule sync
-git submodule update --init --recursive
+git submodule sync -- droid/fairo
+git submodule update --init --recursive -- droid/fairo
 ```
 
-You should now find the fairo repository at `droid/fairo`, from this point continue with steps 2 and 3 of the polymetis guide.
+Continue with steps 2 and 3 of the Polymetis guide in `droid/fairo`.
 
 In step 4, when building libfranka from source, it is crucial to fix the version of libfranka you are using to one that is compatible with the robot you are using, see the below table for a list of robot hardware and libfranka version compatibility: 
 
@@ -148,29 +146,30 @@ pip install dm-robotics-manipulation==0.5.0 --no-deps
 pip install dm-robotics-controllers==0.5.0 --no-deps
 ```
 
-The next step is to ensure the the project config files reference the robot you are using. First we will update the robot client config file and after this we will update the robot model config file. Please find links to the required config files below: 
+### Robot server configuration
 
-| Robot | Config Files |
-| --------- | -------- |
-| Franka Emika Panda | [config files](https://drive.google.com/drive/folders/1wXTQQbFKjd9ed3yKxB4td9GzA_XrR7Xk) |
-| Franka Research 3 | [config files](https://drive.google.com/drive/folders/178-MJTAVV0m5_RDs2ScUNcYameGDA0Eg) |
+Set `sudo_password` in `droid/misc/parameters.py` for controller launch. Run the server in the environment with Polymetis and DROID installed. The arm and gripper launchers use the same interpreter. `--robot-type` selects both the IK model and the bundled Hydra configuration in `config/panda` (default) or `config/fr3`. Leave the installed Polymetis YAML files unchanged.
 
-We will start by updating the robot client config file. To do so go into `fairo/polymetis/polymetis/conf/robot_client` and delete the existing `franka_hardware.yaml` file. Replace this file with `franka_hardware[robot_name].yaml` from the linked config files folder. Rename this file to `franka_hardware.yaml`. The server's `--robot-ip` argument supplies `executable_cfg.robot_ip` at launch, overriding the YAML value.
+```bash
+# Standalone Panda
+python scripts/server/run_server.py --control-config config/control/default.json \
+  --robot-ip 172.16.0.2 --robot-type panda
 
-Next we will update the robot model config file. To do so go into `fairo/polymetis/polymetis/conf/robot_model` and delete the existing `franka_panda.yaml` file. Replace this file with `franka_panda[robot_name].yaml` from the linked config files folder. Rename this file to `franka_panda.yaml`. 
+# EXPO, one server per robot using the same profile as the workstation
+python scripts/server/run_server.py --control-config config/control/experiment.json \
+  --robot-config ../expo-ft/configs/robots/robot-0.json
+```
 
-Set `sudo_password` in `droid/misc/parameters.py` for controller launch. Configure the server with `scripts/server/run_server.py --robot-ip <control-box-ip> --robot-type panda` (use `fr3` for FR3). The defaults are `172.16.0.2` and `panda`; changing the global parameters does not override them. For multiple robots, give each server distinct `--zerorpc-port`, `--robot-port`, `--gripper-port` and `--gripper-comport` values. Run it in the Python environment containing Polymetis and DROID's robot/IK dependencies.
+`--control-config` selects the IK frequency, maximum move time, gripper speed and force. Standalone uses 30 Hz, 10 s, 0.1 and 70.0. EXPO uses 15 Hz, 4 s, 0.05 and 0.1. The EXPO task sets the rollout frequency separately.
 
-`launch_robot.sh` and `launch_gripper.sh` use the server's Python interpreter; no Conda paths need editing. If using `scripts/server/launch_server.sh`, update its Conda path for your installation and add the required server arguments to its `python run_server.py` command.
+The NUC reads `robot_server_port`, `robot_ip`, `robot_port`, `gripper_device` and `gripper_port` from the robot JSON. Explicit `--zerorpc-port`, `--robot-ip`, `--robot-port`, `--gripper-comport` and `--gripper-port` override those fields.
 
 ## Optional: Configure Headless Server
 
-When you have validated your entire setup you may wish to make the NUC a headless server such that you don't need to manually run commands to start the control server. 
-
-From the terminal enter `crontab -e` and add the ollowing line to the bottom of the file:
+Check the Conda path in `scripts/server/launch_server.sh`. The wrapper forwards the same arguments as `run_server.py`. To start a standalone Panda at boot, use absolute paths in `crontab -e`.
 
 ```
-@reboot bash [YOUR PATH TO DROID]/scripts/server/launch_server.sh
+@reboot bash /path/to/droid/scripts/server/launch_server.sh --control-config /path/to/droid/config/control/default.json --robot-type panda --robot-ip 172.16.0.2
 ```
 
 You may remove any displays associated with your NUC once you have configured it to run as a headless server. 
@@ -264,8 +263,6 @@ pip install dm-robotics-controllers==0.5.0 --no-deps
 
 Update the IP parameters in `droid/misc/parameters.py`, in particular set `robot_ip` to match the IP address of your robot and `nuc_ip` to match the IP address of your NUC. In addition, set the `robot_serial_number` to match your robot's serial number (found on your franka website, under Settings -> Franka World -> Control S/N). For the `robot_type` variable, enter `fr3` or `panda` for local setup tools; configure the NUC server separately with `--robot-type` and `--robot-ip` as above. Update the Charuco board parameters to match the board you are using. Finally you will need to set the camera ids in this parameters file further details on how to accomplish this are provided later in the guide.
 
-`launch_robot.sh` and `launch_gripper.sh` use the server's Python interpreter; no Conda paths need editing. If using `scripts/server/launch_server.sh`, update its Conda path for your installation and add the required server arguments to its `python run_server.py` command.
-
 
 # Testing/Validating Entire Setup
 
@@ -273,7 +270,7 @@ In order to validate your device setup we will attempt to collect a trajectory. 
 
 ```bash
 conda activate polymetis-local
-python scripts/server/run_server.py --robot-ip 172.16.0.2 --robot-type panda
+python scripts/server/run_server.py --control-config config/control/default.json --robot-ip 172.16.0.2 --robot-type panda
 ```
 
 Replace the IP and robot type with your hardware settings. With the control server running on the NUC, run the script for testing trajectory collection with:

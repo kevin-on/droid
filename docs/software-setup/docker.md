@@ -78,7 +78,7 @@ In order to simplify the process of performing a RT patch of the Ubuntu Kernel w
 To clone the codebase including submodule dependencies run:
 
 ```bash
-git clone git@github.com:droid-dataset/droid.git
+git clone --branch multi-robot-v2 https://github.com/kevin-on/droid.git
 cd droid 
 git submodule update --init --recursive
 ```
@@ -99,10 +99,10 @@ Complete the following parameters in `./droid/misc/parameters.py`.
 
 * Provide an Ubuntu Pro token (required to automate rt-patch of kernel on the NUC). 
 
-These values select setup/container configuration. The runtime server instead
-uses `--robot-ip` and `--robot-type` (defaults `172.16.0.2` and `panda`). Before
-building, set the required arguments on the `python run_server.py` line in
-`scripts/server/launch_server.sh`; they override the YAML IP and global IK type.
+Build the NUC image from this checkout to include the pinned Polymetis fork.
+The standalone server uses `ROBOT_IP`, `ROBOT_TYPE` and
+`config/control/default.json`. For EXPO, mount the robot JSON and run
+`/app/scripts/server/launch_server.sh` with the [profile and control arguments](host-installation.md#robot-server-configuration).
 
 
 ## Run Setup Script
@@ -132,7 +132,7 @@ When installing Ubuntu, set the computer password `robot` and enable the `Log in
 To clone the codebase including submodule dependencies run:
 
 ```bash
-git clone git@github.com:droid-dataset/droid.git                
+git clone --branch multi-robot-v2 https://github.com/kevin-on/droid.git
 cd droid
 git submodule update --init --recursive
 ```
@@ -153,10 +153,9 @@ Complete the following parameters in `./droid/misc/parameters.py`.
 
 * Provide an Ubuntu Pro token (required to automate rt-patch of kernel on the NUC).
 
-These values select setup/container configuration. The runtime server instead
-uses `--robot-ip` and `--robot-type` (defaults `172.16.0.2` and `panda`). Before
-building, set the required arguments on the `python run_server.py` line in
-`scripts/server/launch_server.sh`; they override the YAML IP and global IK type.
+The NUC container starts the standalone server using `ROBOT_IP`, `ROBOT_TYPE` and
+`config/control/default.json`. For EXPO, mount the robot JSON and run
+`/app/scripts/server/launch_server.sh` with the [profile and control arguments](host-installation.md#robot-server-configuration).
 
 ## Run Setup Script
 
