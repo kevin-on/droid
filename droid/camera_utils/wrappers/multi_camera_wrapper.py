@@ -18,6 +18,7 @@ class MultiCameraWrapper:
     def __init__(self, camera_kwargs={}, camera_serials=None, wrist_camera_serial=None, camera_views=None,
                  image_processor=None):
         self._image_processor = image_processor
+        self._camera_server = None
         self._capture_condition = threading.Condition()
         self._capture_thread = None
         self._fresh_after_ms = 0
@@ -54,6 +55,16 @@ class MultiCameraWrapper:
                 camera.set_reading_parameters(**curr_cam_kwargs)
 
             self.set_trajectory_mode()
+
+        socket_path = os.environ.get("DROID_CAMERA_SOCKET")
+        if socket_path:
+            from droid.camera_utils.camera_server import CameraServer
+
+            try:
+                self._camera_server = CameraServer(socket_path, self)
+            except Exception:
+                self.disable_cameras()
+                raise
 
     ### Calibration Functions ###
     def get_camera(self, camera_id):
@@ -131,6 +142,44 @@ class MultiCameraWrapper:
         """Copy one raw view captured after the request, without starting or resetting capture."""
         data, stamps = self._wait_for_frame(timeout, camera_id, after_ms)
         return data["image"][camera_id].copy(), stamps
+
+    def camera_info(self):
+        """Describe only the views published in the current capture session."""
+        with self._capture_condition:
+            if self._capture_thread is None or self._capture_stopping or self._latest is None:
+                return {}
+            info = {}
+            for view, image in self._latest[0].get("image", {}).items():
+                camera = self.camera_dict[view.rsplit("_", 1)[0]]
+                intrinsics = camera.get_intrinsics().get(view, {})
+                info[view] = {
+                    "shape": image.shape,
+                    "camera_fps": camera.camera_fps,
+                    "intrinsics": {key: value.tolist() for key, value in intrinsics.items()},
+                }
+            return info
+
+    def camera_status(self):
+        with self._capture_condition:
+            if self._capture_thread is None:
+                return {"running": False}
+            status = {
+                "running": not self._capture_stopping and self._capture_error is None,
+                "error": str(self._capture_error) if self._capture_error is not None else None,
+                "buffer_sequence": self._sequence,
+                "recording": self._recording,
+                "calibrating": self._calibrating,
+            }
+            if self._latest is not None:
+                data, stamps, _, _ = self._latest
+                now = time_ms()
+                status["age_ms"] = {
+                    view: now - stamps[view.rsplit("_", 1)[0] + "_frame_received"]
+                    for view in data.get("image", {})
+                }
+                if self._sequence > 1:
+                    status["fps"] = (self._sequence - 1) / (time.monotonic() - self._first_publication)
+            return status
 
     def _wait_for_frame(self, timeout, camera_id=None, after_ms=0):
         if timeout <= 0:
@@ -226,6 +275,8 @@ class MultiCameraWrapper:
                     self._capture_condition.notify_all()
                     # Avoid accumulating wake-up jitter or catching up after a slow read.
                     now = time.monotonic()
+                    if self._sequence == 1:
+                        self._first_publication = now
                     next_capture = max(next_capture + self._capture_interval, now)
                     self._capture_condition.wait_for(
                         lambda: self._capture_stopping, timeout=next_capture - now)
@@ -244,6 +295,11 @@ class MultiCameraWrapper:
             self._latest = self._capture_error = None
 
     def disable_cameras(self):
-        self.stop_background_reading()
+        try:
+            self.stop_background_reading()
+        finally:
+            if self._camera_server is not None:
+                self._camera_server.close()
+                self._camera_server = None
         for camera in self.camera_dict.values():
             camera.disable_camera()

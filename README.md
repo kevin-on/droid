@@ -15,6 +15,8 @@ For this fork's `multi-robot-v2` branch, follow the local
 CLI settings. The connected EXPO
 [multi-robot guide](https://github.com/kevin-on/expo-ft/blob/multi-robot-v2/docs/multi_robot.md)
 covers robot profiles, selected-eye capture and frame freshness.
+The optional [camera socket](docs/camera_socket.md) lets other local processes
+read raw images from the same running cameras.
 
 ## Setup Guide
 

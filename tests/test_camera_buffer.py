@@ -1,9 +1,12 @@
 """Real capture threads with controlled camera reads; no SDK or robot hardware."""
 from concurrent.futures import ThreadPoolExecutor
 import importlib.util
+import json
 from pathlib import Path
 from queue import Empty, Queue
+import socket
 import sys
+import tempfile
 import threading
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
@@ -45,6 +48,7 @@ def reader(monkeypatch):
 
         camera.read_camera = Mock(side_effect=read)
         camera.is_running = lambda: True
+        camera.get_intrinsics = lambda serial=serial: {serial + "_left": {"cameraMatrix": np.eye(3)}}
         for method in ("set_reading_parameters", "set_trajectory_mode", "set_calibration_mode",
                        "disable_camera", "start_recording", "stop_recording"):
             def mutate(*_, **__):
@@ -215,3 +219,75 @@ def test_snapshot_respects_reset_and_does_not_restart_producer(reader):
     with pytest.raises(RuntimeError, match="unavailable"):
         wrapper.snapshot("side_left", after_ms=0)
     assert wrapper._capture_thread is None
+
+
+@pytest.fixture
+def camera_socket(monkeypatch, request):
+    # Unix socket paths have a small platform-specific limit.
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        path = Path(directory) / "camera.sock"
+        monkeypatch.setenv("DROID_CAMERA_SOCKET", str(path))
+        monkeypatch.setattr("droid.camera_utils.camera_server.time_ms", lambda: 1000)
+        wrapper, cameras = request.getfixturevalue("reader")
+        yield path, wrapper, cameras
+
+
+def connect(path):
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.settimeout(1)
+    client.connect(str(path))
+    return client
+
+
+def test_camera_socket_fresh_capture_and_independent_clients(camera_socket):
+    path, wrapper, cameras = camera_socket
+    for serial, camera in cameras.items():
+        camera.frames.put(frame(serial, 1))
+    first, _ = wrapper.read_cameras()
+    with connect(path) as viewer, viewer.makefile("rb") as stream, connect(path) as other, other.makefile("rb") as info:
+        viewer.sendall(b'{"op":"snapshot","camera_id":"side_left"}\n')
+        other.sendall(b'{"op":"camera_info"}\n{"op":"status"}\n')
+        views = json.loads(info.readline())["cameras"]
+        assert set(views) == {"side_left", "wrist_left"}
+        assert views["side_left"] == {"camera_fps": 30, "shape": [2, 3, 3],
+                                      "intrinsics": {"cameraMatrix": np.eye(3).tolist()}}
+        status = json.loads(info.readline())
+        assert status["running"] and status["age_ms"]["side_left"] == 2
+        assert wrapper.read_cameras()[0] is first
+        for serial, camera in cameras.items():
+            camera.frames.put(frame(serial, 2, 1001))
+        header = json.loads(stream.readline())
+        assert header["requested_ms"] == 1000 and header["timestamp_ms"] == 1001
+        assert header["format"] == "BGR8" and header["shape"] == [2, 3, 3]
+        assert stream.read(header["nbytes"]) == bytes([2]) * 18
+
+        wrapper.require_fresh(1001)
+        viewer.sendall(b'{"op":"snapshot","camera_id":"side_left","after_ms":1001}\n')
+        for serial, camera in cameras.items():
+            camera.frames.put(frame(serial, 3, 1002))
+        header = json.loads(stream.readline())
+        assert header["timestamp_ms"] == 1002 and header["buffer_sequence"] == 3
+        assert stream.read(header["nbytes"]) == bytes([3]) * 18
+        other.sendall(b'{"op":"status"}\n')
+        assert json.loads(info.readline())["fps"] > 0
+
+
+def test_camera_socket_errors_and_shutdown(camera_socket):
+    path, wrapper, cameras = camera_socket
+    from droid.camera_utils.camera_server import CameraServer
+
+    with pytest.raises(OSError):
+        CameraServer(path, wrapper)
+    with connect(path) as client, client.makefile("rb") as stream:
+        client.sendall(b'{"op":"reset"}\n{"op":"snapshot","camera_id":null}\n')
+        assert "Unknown" in json.loads(stream.readline())["error"]
+        assert "camera_id" in json.loads(stream.readline())["error"]
+        cameras["side"].frames.put(RuntimeError("Camera disconnected"))
+        cameras["wrist"].frames.put(frame("wrist", 1))
+        client.sendall(b'{"op":"snapshot","camera_id":"side_left"}\n{"op":"status"}\n')
+        assert "Camera disconnected" in json.loads(stream.readline())["error"]
+        status = json.loads(stream.readline())
+        assert not status["running"] and status["error"] == "Camera disconnected"
+        wrapper.disable_cameras()
+        assert stream.read() == b""
+        assert not path.exists()
