@@ -148,68 +148,59 @@ pip install dm-robotics-controllers==0.5.0 --no-deps
 
 ### Robot server configuration
 
-The EXPO NUC uses one foreground session for R0, R1 or both. Use a dedicated
-terminal on the eight-CPU host with cgroup v1 cpusets, systemd and `eno1`.
-From the DROID root, point `DROID_PYTHON` at the Polymetis environment and
-use the same robot profiles as the workstation.
+Each DROID RPC server connects to one arm controller and one gripper
+controller on localhost. Start all three on the NUC. WS clients connect to
+the RPC port and can reconnect without restarting the controllers.
+Update the NUC and WS together when migrating from WS-triggered startup.
+
+From the DROID root, activate the Polymetis environment in each terminal.
+Use the IP of the arm, the gripper device and the correct model for your
+hardware. The controller processes need real-time and device permissions.
 
 ```bash
-export DROID_PYTHON=/home/iliad/kevin/envs/droid/bin/python
-robots=../expo-ft/configs/robots
-scripts/server/launch.sh --control-config config/control/experiment.json \
-  --robot-config "$robots/robot-0.json" "$robots/robot-1.json"
-```
-
-For one arm, pass only its JSON. The launcher uses `robot_id` regardless of
-argument order. R0 reserves CPUs 2 and 6, R1 reserves 3 and 7. All remaining
-CPUs handle other userspace processes and general IRQs. The eno1 IRQ runs on
-CPU 5. This affects the whole NUC. The launcher checks cpusets, affinity,
-ports and gripper devices before changing the host.
-
-Wait for `Ready` before connecting from the WS. The launcher owns the arm and
-gripper controllers and starts each ZeroRPC server as the invoking user.
-A WS reconnect reuses the running controllers. Logs are under `/run/droid-nuc/`
-during the session. Ctrl+C stops all selected arms. systemd stops the unit's
-children and restores CPU and IRQ settings on exit, including a failed startup.
-Only run one session at a time. Use `sudo systemctl stop droid-nuc` from
-another terminal if needed.
-
-The launcher prompts for sudo if needed or reads `DROID_SUDO_PASSWORD` from
-the environment. Keep credentials out of profiles. The NUC reads
-`robot_server_port`, `robot_ip`, `robot_port`, `gripper_device` and
-`gripper_port`. `--robot-type` selects the IK model and bundled Hydra files in
-`config/panda` (default) or `config/fr3`. Leave the installed Polymetis YAML
-files unchanged.
-
-### Standalone server
-
-The standalone server keeps WS-triggered controller startup and manages only
-its own process groups. It leaves CPU and IRQ settings alone. Run it in the
-Polymetis environment. `DROID_SUDO_PASSWORD` overrides the local
-`sudo_password` in `droid/misc/parameters.py`.
-
-```bash
+# Terminal 1
+scripts/server/launch_robot.sh "$(command -v python)" 172.16.0.1 50051 panda
+# Terminal 2
+scripts/server/launch_gripper.sh "$(command -v python)" /dev/ttyUSB0 50052
+# Terminal 3
 python scripts/server/run_server.py --control-config config/control/default.json \
-  --robot-ip 172.16.0.2 --robot-type panda
+  --robot-type panda --zerorpc-port 4242 --robot-port 50051 --gripper-port 50052
 ```
 
-It also accepts one `--robot-config` file. Explicit `--zerorpc-port`, `--robot-ip`,
-`--robot-port`, `--gripper-comport` and `--gripper-port` override profile values.
+Use the same model (`panda` or `fr3`) for the arm and RPC server. The arm
+script selects the bundled Hydra files in `config/<model>`. The server uses
+the same model for IK. The required control JSON sets IK frequency, maximum
+move time, gripper speed and force. Use `--check-config` to validate the RPC
+arguments and control keys without connecting.
 
-Both launch paths require `--control-config`. The settings are IK frequency,
-maximum move time, gripper speed and force. Standalone defaults are 30 Hz,
-10 s, 0.1 and 70.0. EXPO uses 15 Hz, 4 s, 0.05 and 0.1. The task sets rollout
-frequency separately.
+Wait for `Ready` before connecting from the WS. Stop the three processes
+separately. For headless operation, supervise all three on the host.
 
-## Optional: Configure Headless Server
+### Optional NUC session with CPU isolation
 
-Set `DROID_PYTHON` or check the fallback Conda path in `scripts/server/launch_server.sh`. The wrapper forwards the same arguments as `run_server.py`. To start a standalone Panda at boot, use absolute paths in `crontab -e`.
+`scripts/local/` contains the deployment for our dedicated Linux host with
+systemd and cgroup v1 cpusets. It starts the same three commands per selected
+robot. Use **one session** on the host. Check the arm IPs, gripper devices,
+ports, logical CPU IDs, network interface and IRQ CPU in `nuc.json` first.
 
+```bash
+export DROID_PYTHON="$(command -v python)"
+scripts/local/launch.sh --config scripts/local/nuc.json \
+  --control-config config/control/experiment.json
 ```
-@reboot bash /path/to/droid/scripts/server/launch_server.sh --control-config /path/to/droid/config/control/default.json --robot-type panda --robot-ip 172.16.0.2
-```
 
-You may remove any displays associated with your NUC once you have configured it to run as a headless server. 
+The default selects every configured robot. Append `--robot-ids 1` to run
+only R1. Each selected arm reserves its configured CPUs for the native
+controller manager and Franka client. Other userspace processes use the
+remaining CPUs. The network interface must have one IRQ and its target CPU
+must be in the remaining set. These changes affect the whole host.
+
+The launcher prompts for sudo or reads `DROID_SUDO_PASSWORD`. RPC servers
+run as the invoking user. Wait for the session's `Ready` line. Logs are in
+`/run/droid-nuc/` during the session. Ctrl+C or `sudo systemctl stop droid-nuc`
+stops the selected processes. systemd runs CPU and IRQ cleanup on exit,
+including failed startup. If the local directory lives outside this checkout,
+set `DROID_ROOT` to the DROID root and adjust the command paths.
 
 # Configuring the Laptop/Workstation 
 
@@ -298,19 +289,13 @@ pip install dm-robotics-manipulation==0.5.0 --no-deps
 pip install dm-robotics-controllers==0.5.0 --no-deps
 ```
 
-Update the IP parameters in `droid/misc/parameters.py`, in particular set `robot_ip` to match the IP address of your robot and `nuc_ip` to match the IP address of your NUC. In addition, set the `robot_serial_number` to match your robot's serial number (found on your franka website, under Settings -> Franka World -> Control S/N). For the `robot_type` variable, enter `fr3` or `panda` for local setup tools; configure the NUC server separately with `--robot-type` and `--robot-ip` as above. Update the Charuco board parameters to match the board you are using. Finally you will need to set the camera ids in this parameters file further details on how to accomplish this are provided later in the guide.
+Update the IP parameters in `droid/misc/parameters.py`, in particular set `robot_ip` to match the IP address of your robot and `nuc_ip` to match the IP address of your NUC. In addition, set the `robot_serial_number` to match your robot's serial number (found on your franka website, under Settings -> Franka World -> Control S/N). For the `robot_type` variable, enter `fr3` or `panda` for local setup tools; configure the arm IP and model on the NUC as above. Update the Charuco board parameters to match the board you are using. Finally you will need to set the camera ids in this parameters file further details on how to accomplish this are provided later in the guide.
 
 
 # Testing/Validating Entire Setup
 
-In order to validate your device setup we will attempt to collect a trajectory. Start by running the NUC server machine through running the following commands:
-
-```bash
-conda activate polymetis-local
-python scripts/server/run_server.py --control-config config/control/default.json --robot-ip 172.16.0.2 --robot-type panda
-```
-
-Replace the IP and robot type with your hardware settings. With the control server running on the NUC, run the script for testing trajectory collection with:
+Start the [controllers and RPC server](#robot-server-configuration) on the
+NUC. After `Ready`, run the trajectory collection test on the workstation.
 
 ```bash
 conda activate robot

@@ -71,12 +71,12 @@ py_version = "all"
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
-testpaths = ["tests"]
+testpaths = ["tests", "scripts"]
 
 [tool.setuptools.packages.find]
 where = ["."]
-exclude = ["cache"]
+exclude = ["cache", "scripts.local*"]
 
 [tool.setuptools.package-data]
 config = ["control/*.json", "panda/*.yaml", "fr3/*.yaml"]
-"droid.franka" = ["launch_*.sh"]
+"scripts.server" = ["launch_*.sh"]

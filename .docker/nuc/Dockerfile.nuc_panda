@@ -58,16 +58,9 @@ RUN pip3 install -e . && \
     pip3 install dm-robotics-manipulation==0.5.0 --no-deps && \
     pip3 install dm-robotics-controllers==0.5.0 --no-deps
 
-# using miniconda instead of anaconda so overwrite sh scripts
-RUN find /app/droid/franka -type f -name "launch_*.sh" -exec sed -i 's/anaconda/miniconda/g' {} \;
-RUN find /app/scripts/server -type f -name "launch_server.sh" -exec sed -i 's/anaconda/miniconda/g' {} \;
+# Use the installed environment for the RPC server and controller CLIs.
+ENV CONDA_PREFIX=/root/miniconda3/envs/polymetis-local
+ENV PATH=${CONDA_PREFIX}/bin:$PATH
 
-# set absolute paths
-RUN find /app/droid/franka -type f -name "launch_*.sh" -exec sed -i 's|~|/root|g' {} \;
-RUN find /app/scripts/server -type f -name "launch_server.sh" -exec sed -i 's|~|/root|g' {} \;
-
-# start the server
-RUN chmod +x /app/scripts/server/launch_server.sh
-CMD exec /app/scripts/server/launch_server.sh --control-config /app/config/control/default.json \
-    --robot-type "$ROBOT_TYPE" --robot-ip "$ROBOT_IP"
-
+# Compose starts the robot and gripper controllers before this RPC server.
+CMD ["/bin/bash", "-c", "exec python -u /app/scripts/server/run_server.py --control-config /app/config/control/default.json --robot-type \"$ROBOT_TYPE\" --zerorpc-port 4242 --robot-port 50051 --gripper-port 50052"]

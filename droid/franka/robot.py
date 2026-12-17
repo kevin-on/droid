@@ -1,7 +1,4 @@
 # ROBOT SPECIFIC IMPORTS
-import os
-import subprocess
-import sys
 import time
 
 import gevent
@@ -11,7 +8,6 @@ import torch
 from polymetis import GripperInterface, RobotInterface
 
 from droid.misc.control_config import DEFAULT_CONTROL
-from droid.misc.parameters import sudo_password as configured_password
 from droid.misc.subprocess_utils import run_threaded_command
 
 # UTILITY SPECIFIC IMPORTS
@@ -19,19 +15,13 @@ from droid.misc.transformations import add_poses, euler_to_quat, pose_diff, quat
 from droid.robot_ik.robot_ik_solver import RobotIKSolver
 
 
-sudo_password = os.environ.get("DROID_SUDO_PASSWORD", configured_password)
-
-
 class FrankaRobot:
     def __init__(
         self,
-        robot_ip="172.16.0.2",
         robot_port=50051,
-        gripper_comport="/dev/ttyUSB0",
         gripper_port=50052,
         robot_type="panda",
         *,
-        external_controllers=False,
         ik_control_hz=DEFAULT_CONTROL["ik_control_hz"],
         move_time_max=DEFAULT_CONTROL["move_time_max"],
         gripper_speed=DEFAULT_CONTROL["gripper_speed"],
@@ -41,55 +31,9 @@ class FrankaRobot:
         self.move_time_max = move_time_max
         self.gripper_speed = gripper_speed
         self.gripper_force = gripper_force
-        self.robot_ip = robot_ip
         self.robot_port = robot_port
-        self.gripper_comport = gripper_comport
         self.gripper_port = gripper_port
         self.robot_type = robot_type
-        self.external_controllers = external_controllers
-        self._controller_processes = []
-        self._server_launched = False
-
-    def launch_controller(self):
-        if self.external_controllers:
-            # Older WS clients request a launch on every connection.
-            self.get_robot_state()
-            return
-        self.kill_controller()
-        dir_path = os.path.dirname(os.path.realpath(__file__))
-        launches = (
-            ("launch_robot.sh", [self.robot_ip, str(self.robot_port), self.robot_type],
-             f"/tmp/droid_robot_{self.robot_port}.log"),
-            ("launch_gripper.sh", [self.gripper_comport, str(self.gripper_port)],
-             f"/tmp/droid_gripper_{self.gripper_port}.log"),
-        )
-        try:
-            for script, args, log_path in launches:
-                # Use this environment's interpreter, and drain output to a per-arm log.
-                with open(log_path, "ab") as log:
-                    process = subprocess.Popen(
-                        ["sudo", "-S", "bash", os.path.join(dir_path, script),
-                         sys.executable, *args],
-                        stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
-                        text=True, start_new_session=True,
-                    )
-                self._controller_processes.append(process)
-                try:
-                    process.stdin.write(sudo_password + "\n")
-                finally:
-                    process.stdin.close()
-            gevent.sleep(5)
-            for process, (_, _, log_path) in zip(self._controller_processes, launches):
-                if process.poll() is not None:
-                    raise RuntimeError(f"Controller launcher exited; check {log_path}")
-            self._server_launched = True
-        except BaseException:
-            self.kill_controller()
-            raise
-
-    def launch_robot(self):
-        if self.external_controllers and hasattr(self, "_robot"):
-            return
         self._robot = self._connect_with_retry(
             lambda: RobotInterface(ip_address="localhost", port=self.robot_port)
         )
@@ -116,35 +60,6 @@ class FrankaRobot:
                 if time.monotonic() >= deadline:
                     raise
                 gevent.sleep(1)
-
-    def kill_controller(self):
-        if self.external_controllers:
-            raise RuntimeError("Stop the session with the NUC launcher")
-        # Keep a failed stop in the list so a caller can retry it. No unrelated
-        # arm, gripper, or pre-existing controller is selected for termination.
-        while self._controller_processes:
-            process = self._controller_processes[-1]
-            deadline = time.monotonic() + 10
-            terminated = False
-            while True:
-                process.poll()  # Reap the launcher; its children may still be running.
-                try:
-                    os.killpg(process.pid, 0)
-                except ProcessLookupError:
-                    break
-                except PermissionError:
-                    pass  # A live controller group may belong to root.
-                if not terminated:
-                    subprocess.run(
-                        ["sudo", "-S", "kill", "-TERM", "--", f"-{process.pid}"],
-                        input=sudo_password + "\n", text=True, check=True, timeout=10,
-                    )
-                    terminated = True
-                if time.monotonic() >= deadline:
-                    raise TimeoutError(f"Controller process group {process.pid} did not stop")
-                gevent.sleep(0.05)
-            self._controller_processes.pop()
-        self._server_launched = False
 
     def update_command(self, command, action_space="cartesian_velocity", gripper_action_space=None, blocking=False):
         action_dict = self.create_action_dict(command, action_space=action_space, gripper_action_space=gripper_action_space)

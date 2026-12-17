@@ -25,7 +25,6 @@ class RobotEnv(gym.Env):
         randomize_high=None,
         robot_server_ip=nuc_ip,
         robot_server_port=4242,
-        launch_controller=True,
         camera_serials=None,
         wrist_camera_serial=hand_camera_id,
         camera_views=None,
@@ -60,11 +59,11 @@ class RobotEnv(gym.Env):
                 raise ValueError("camera_serials must include the configured wrist camera")
 
         if robot_server_ip is None:
-            from franka.robot import FrankaRobot
+            from droid.franka.robot import FrankaRobot
 
             self._robot = FrankaRobot()
         else:
-            self._robot = ServerInterface(ip_address=robot_server_ip, port=robot_server_port, launch=launch_controller)
+            self._robot = ServerInterface(ip_address=robot_server_ip, port=robot_server_port)
 
         # Create Cameras
         self.camera_reader = MultiCameraWrapper(

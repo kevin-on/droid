@@ -15,9 +15,9 @@ The following [tutorial](https://ubuntu.com/tutorials/install-ubuntu-desktop#1-o
 Register an Ubuntu Pro account [here](https://ubuntu.com/pro). Note your Ubuntu Pro token from your Ubuntu Pro dashboard which will be viewable once you have created an account and logged in.
 
 # Complete parameters
-You will need to add the IP parameters, sudo password, robot type, robot serial number, Ubuntu Pro token and Charuco board paramerers in the [parameters.py](https://github.com/droid-dataset/droid/blob/main/droid/misc/parameters.py) file.
+You will need to add the IP parameters, robot type, robot serial number, Ubuntu Pro token and Charuco board paramerers in the [parameters.py](https://github.com/droid-dataset/droid/blob/main/droid/misc/parameters.py) file.
 
-The standalone NUC container uses `ROBOT_IP`, `ROBOT_TYPE` and `config/control/default.json`. For EXPO, supply `--robot-config` and `--control-config` as described in the [host guide](../../docs/software-setup/host-installation.md).
+The NUC Compose stack runs the robot controller, gripper controller and RPC server as separate services using the same image. It uses `ROBOT_IP`, `ROBOT_TYPE` and `config/control/default.json`. Set `GRIPPER_DEVICE` to override `/dev/ttyUSB0`. The RPC server connects to the running controllers; laptop clients do not start or stop them. See the [Docker guide](../../docs/software-setup/docker.md#testingvalidating-entire-setup) for commands.
 
 # NUC Setup
 
@@ -27,9 +27,9 @@ Run `sudo ./nuc_setup.sh`. This script accomplishes the following steps:
 * Installs Docker
 * Installs realtime kernel and sets to default
 * Disables CPU frequency scaling and sets CPU governor to performance
-* Builds docker container for control server
+* Builds the shared NUC image
 * Sets a static IP
-* Runs control server docker container with restart policy that ensure it starts on system boot
+* Runs the robot controller, gripper controller and RPC server with a restart policy for system boot
 
 
 # Laptop Setup  

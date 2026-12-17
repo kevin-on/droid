@@ -1,0 +1,32 @@
+{
+  "network_interface": "eno1",
+  "irq_cpu": 5,
+  "robots": [
+    {
+      "robot_id": 0,
+      "robot_type": "panda",
+      "robot_ip": "172.16.0.2",
+      "zerorpc_port": 4242,
+      "robot_port": 50055,
+      "gripper_port": 50054,
+      "gripper_device": "/dev/serial/by-id/usb-FTDI_USB_TO_RS-485_DA6UJOT5-if00-port0",
+      "cpus": [
+        2,
+        6
+      ]
+    },
+    {
+      "robot_id": 1,
+      "robot_type": "panda",
+      "robot_ip": "172.16.0.3",
+      "zerorpc_port": 4243,
+      "robot_port": 50051,
+      "gripper_port": 50052,
+      "gripper_device": "/dev/serial/by-id/usb-FTDI_USB_TO_RS-485_DA6UJXZ9-if00-port0",
+      "cpus": [
+        3,
+        7
+      ]
+    }
+  ]
+}

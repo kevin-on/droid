@@ -100,8 +100,7 @@ def cameras(monkeypatch):
 
 
 @pytest.mark.parametrize("eyes", [("left", "right"), ("right", "left")])
-@pytest.mark.parametrize("launch", [True, False])
-def test_requested_capture_settings_and_only_selected_eyes(cameras, eyes, launch):
+def test_requested_capture_settings_and_only_selected_eyes(cameras, eyes):
     _, RobotEnv, SDK = cameras
     views = dict(zip(("38651013", "15577469"), ([eye] for eye in eyes)))
     settings = {
@@ -110,13 +109,12 @@ def test_requested_capture_settings_and_only_selected_eyes(cameras, eyes, launch
     }
     env = RobotEnv(camera_kwargs=settings, camera_views=views,
                    camera_serials=list(views), wrist_camera_serial="15577469",
-                   robot_server_ip="test-nuc", robot_server_port=4243, launch_controller=launch)
+                   robot_server_ip="test-nuc", robot_server_port=4243)
     observations, _ = env.read_cameras()
     env.camera_reader.disable_cameras()
     assert env.camera_reader._capture_interval == 1 / 15
     env._robot.server.connect.assert_called_once_with("tcp://test-nuc:4243")
-    env._robot.server.launch_robot.assert_called_once_with()
-    assert env._robot.server.launch_controller.call_count == int(launch)
+    env._robot.server.get_robot_state.assert_called_once_with()
     assert set(observations["image"]) == {serial + "_" + eye[0] for serial, eye in views.items()}
     assert len(SDK.opened) == 2
     for camera in SDK.opened:
@@ -241,5 +239,19 @@ def test_inactive_camera_needs_no_timestamp_and_only_this_wrist_moves(cameras, m
         env.calibration_dict = {"15577469_right": 1, "29838012_left": 2, "12841040_right": 3, "128410401_left": 4}
         result = env.get_camera_extrinsics({"cartesian_position": 10})
         assert result == {**env.calibration_dict, "12841040_right": 13, "12841040_right_gripper_offset": 3}
+    finally:
+        env.camera_reader.disable_cameras()
+
+
+def test_local_robot_uses_droid_franka_package(cameras, monkeypatch):
+    _, RobotEnv, _ = cameras
+    robot = Mock()
+    factory = Mock(return_value=robot)
+    monkeypatch.setitem(sys.modules, "droid.franka", ModuleType("droid.franka"))
+    monkeypatch.setitem(sys.modules, "droid.franka.robot", SimpleNamespace(FrankaRobot=factory))
+    env = RobotEnv(robot_server_ip=None, camera_views={"29838012": ["left"]})
+    try:
+        assert env._robot is robot
+        factory.assert_called_once_with()
     finally:
         env.camera_reader.disable_cameras()

@@ -89,8 +89,6 @@ Complete the following parameters in `./droid/misc/parameters.py`.
 
 * Start by specifying static IP addresses for all the machines on the platform (NUC, laptop, control unit). 
 
-* Add the sudo password for the machine you are using (only relevant for the NUC machine). 
-
 * Set the type and serial number of your robot. The serial number for your robot can be found on the control box unit. 
 
 * If this is your first time setting up the platform you can ignore the camera ids as you will need to load the GUI to generate these. 
@@ -100,9 +98,10 @@ Complete the following parameters in `./droid/misc/parameters.py`.
 * Provide an Ubuntu Pro token (required to automate rt-patch of kernel on the NUC). 
 
 Build the NUC image from this checkout to include the pinned Polymetis fork.
-The standalone server uses `ROBOT_IP`, `ROBOT_TYPE` and
-`config/control/default.json`. For EXPO, mount the robot JSON and run
-`/app/scripts/server/launch_server.sh` with the [profile and control arguments](host-installation.md#robot-server-configuration).
+The NUC Compose stack uses `ROBOT_IP`, `ROBOT_TYPE` and
+`config/control/default.json`. It starts the robot controller and gripper
+controller as separate services, then starts the RPC server. Set
+`GRIPPER_DEVICE` to override the default `/dev/ttyUSB0`.
 
 
 ## Run Setup Script
@@ -143,8 +142,6 @@ Complete the following parameters in `./droid/misc/parameters.py`.
 
 * Specify static IP addresses for all the machines on the platform (NUC, laptop, control unit).
 
-* Add the sudo password for the machine you are using (only relevant for the NUC machine).
-
 * Set the type and serial number of your robot. The serial number for your robot can be found on the control box unit.
 
 * If this is your first time setting up the platform you can ignore the camera ids as you will need to load the GUI to generate these.
@@ -153,9 +150,8 @@ Complete the following parameters in `./droid/misc/parameters.py`.
 
 * Provide an Ubuntu Pro token (required to automate rt-patch of kernel on the NUC).
 
-The NUC container starts the standalone server using `ROBOT_IP`, `ROBOT_TYPE` and
-`config/control/default.json`. For EXPO, mount the robot JSON and run
-`/app/scripts/server/launch_server.sh` with the [profile and control arguments](host-installation.md#robot-server-configuration).
+The laptop connects to the NUC RPC server. Connecting or disconnecting a
+laptop client does not start or stop the NUC controllers.
 
 ## Run Setup Script
 
@@ -167,15 +163,28 @@ sudo ./scripts/setup/laptop_setup.sh
 
 # Testing/Validating Entire Setup
 
-In order to validate your device setup we will attempt to collect a trajectory. Start by running the NUC server machine through running the corresponding Docker container. This can be accomplished through running the setup script which spins the control server container. Alternatively you may run the container directly with the below command. 
+To collect a test trajectory, first start all three NUC services. The setup
+script does this automatically. To start them manually, export `ROOT_DIR`,
+`ROBOT_TYPE`, `LIBFRANKA_VERSION`, `ROBOT_IP`, `NUC_IP` and `LAPTOP_IP`, then run:
 
 
 ```bash
 cd .docker/nuc 
+docker compose -f docker-compose-nuc.yaml build setup_nuc
 docker compose -f docker-compose-nuc.yaml up
 ```
 
-**Note:** you want to ensure environment variables defined in the docker compose file are exported for them to be available to the container:
+The services share one NUC image:
+
+* `robot_controller` runs `scripts/server/launch_robot.sh PYTHON ROBOT_IP 50051 ROBOT_TYPE`.
+* `gripper_controller` runs `scripts/server/launch_gripper.sh PYTHON GRIPPER_DEVICE 50052`.
+* `setup_nuc` runs `scripts/server/run_server.py` on ZeroRPC port `4242` using
+  `config/control/default.json` and connects to the controllers on ports `50051`
+  and `50052`. It retries controller connections for up to 30 seconds.
+
+`PYTHON` is `/root/miniconda3/envs/polymetis-local/bin/python` inside the image.
+The Dockerfile's default command starts only the RPC server; use Compose to
+start all three services.
 
 Next run the test script for collecting a trajectory on the laptop through running the test Docker container:
 
@@ -185,3 +194,10 @@ docker compose -f docker-compose-laptop.yaml run laptop_setup python scripts/tes
 ```
 
 **Note:** you want to ensure environment variables defined in the docker compose file are exported for them to be available to the container:
+
+
+After stopping the laptop client, stop the NUC stack from `.docker/nuc` with:
+
+```bash
+docker compose -f docker-compose-nuc.yaml down
+```

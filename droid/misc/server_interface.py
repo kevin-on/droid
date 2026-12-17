@@ -1,46 +1,18 @@
-import time
-
 import numpy as np
 import zerorpc
 
 
-def attempt_n_times(function_list, max_attempts, sleep_time=0.1):
-    if type(function_list) is not list:
-        function_list = list(function_list)
-
-    for i in range(max_attempts):
-        try:
-            [f() for f in function_list]
-            return
-        except zerorpc.exceptions.RemoteError as err:
-            last_attempt = i == (max_attempts - 1)
-            if last_attempt:
-                raise err
-            else:
-                time.sleep(sleep_time)
-
-
 class ServerInterface:
-    def __init__(self, ip_address="127.0.0.1", launch=True, port=4242):
+    def __init__(self, ip_address="127.0.0.1", port=4242):
         self.ip_address = ip_address
         self.port = port
         self.establish_connection()
 
-        func_list = [self.launch_controller, self.launch_robot] if launch else [self.launch_robot]
-        attempt_n_times(func_list, max_attempts=2)
-
     def establish_connection(self):
         self.server = zerorpc.Client(heartbeat=30)
         self.server.connect(f"tcp://{self.ip_address}:{self.port}")
-
-    def launch_controller(self):
-        self.server.launch_controller()
-
-    def launch_robot(self):
-        self.server.launch_robot()
-
-    def kill_controller(self):
-        self.server.kill_controller()
+        # ZeroRPC connect is lazy; confirm the server can read controller state.
+        self.server.get_robot_state()
 
     def update_command(self, command, action_space="cartesian_velocity", gripper_action_space="velocity", blocking=False):
         action_dict = self.server.update_command(command.tolist(), action_space, gripper_action_space, blocking)

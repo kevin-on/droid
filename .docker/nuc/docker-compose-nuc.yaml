@@ -1,18 +1,52 @@
 version: "3"
 
-services: 
+x-nuc: &nuc
+  image: ghcr.io/droid-dataset/droid_nuc:${ROBOT_TYPE}
+  environment:
+    ROBOT_TYPE: ${ROBOT_TYPE}
+    LIBFRANKA_VERSION: ${LIBFRANKA_VERSION}
+    NUC_IP: ${NUC_IP}
+    ROBOT_IP: ${ROBOT_IP}
+    LAPTOP_IP: ${LAPTOP_IP}
+  volumes:
+    - ${ROOT_DIR}/droid/misc/parameters.py:/app/droid/misc/parameters.py
+    - ${ROOT_DIR}/config:/app/config:ro
+  devices:
+    - "/dev:/dev"
+  privileged: true
+  network_mode: "host"
+  cap_add:
+    - SYS_NICE
+  ulimits:
+    rtprio: 99
+    memlock: 102400
+  deploy:
+    restart_policy:
+      condition: any
+
+services:
+  robot_controller:
+    <<: *nuc
+    command:
+      - /bin/bash
+      - /app/scripts/server/launch_robot.sh
+      - /root/miniconda3/envs/polymetis-local/bin/python
+      - ${ROBOT_IP}
+      - "50051"
+      - ${ROBOT_TYPE}
+
+  gripper_controller:
+    <<: *nuc
+    command:
+      - /bin/bash
+      - /app/scripts/server/launch_gripper.sh
+      - /root/miniconda3/envs/polymetis-local/bin/python
+      - ${GRIPPER_DEVICE:-/dev/ttyUSB0}
+      - "50052"
+
   setup_nuc:
-    image: ghcr.io/droid-dataset/droid_nuc:${ROBOT_TYPE}
-    environment:
-      ROBOT_TYPE: ${ROBOT_TYPE}
-      LIBFRANKA_VERSION: ${LIBFRANKA_VERSION}
-      NUC_IP: ${NUC_IP}
-      ROBOT_IP: ${ROBOT_IP}
-      LAPTOP_IP: ${LAPTOP_IP}
-    volumes:
-      - ${ROOT_DIR}/droid/misc/parameters.py:/app/droid/misc/parameters.py
-      - ${ROOT_DIR}/config:/app/config:ro
-    build: 
+    <<: *nuc
+    build:
       context: ../../
       dockerfile: .docker/nuc/Dockerfile.nuc
       args:
@@ -21,16 +55,6 @@ services:
         NUC_IP: ${NUC_IP}
         ROBOT_IP: ${ROBOT_IP}
         LAPTOP_IP: ${LAPTOP_IP}
-    devices:
-      - "/dev:/dev"
-    privileged: true
-    network_mode: "host"
-    cap_add:
-      - SYS_NICE
-    ulimits:
-      rtprio: 99
-      memlock: 102400
-    deploy:
-      restart_policy: 
-        condition: any
-
+    depends_on:
+      - robot_controller
+      - gripper_controller

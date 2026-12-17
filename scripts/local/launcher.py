@@ -10,44 +10,56 @@ import subprocess
 import sys
 import time
 
-from droid.misc.control_config import load_control_config
-from scripts.server.run_server import robot_config, serve
-
-REPO = Path(__file__).resolve().parents[2]
+LOCAL = Path(__file__).resolve().parent
+SERVER = Path(os.environ.get("DROID_ROOT", LOCAL.parents[1])) / "scripts/server"
 STATE = Path("/run/droid-nuc")
 CPUSET = Path("/sys/fs/cgroup/cpuset")
 PROC = Path("/proc")
 WORKQUEUE = Path("/sys/devices/virtual/workqueue/cpumask")
-ARM_CPUS = {0: (2, 6), 1: (3, 7)}
 
 
 def configuration(argv):
-    parser = argparse.ArgumentParser(prog="launch.sh", description="Run R0, R1 or both on the NUC.")
-    parser.add_argument("--robot-config", nargs="+", required=True, type=Path)
-    parser.add_argument("--control-config", required=True)
-    parser.add_argument("--robot-type", choices=("panda", "fr3"), default="panda")
+    parser = argparse.ArgumentParser(prog="launch.sh", description="Run selected robots on this NUC.")
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--control-config", type=Path, required=True)
+    parser.add_argument("--robot-ids", type=int, nargs="+", help="Default: all robots in the NUC config")
     args = parser.parse_args(argv)
-    control = load_control_config(args.control_config)
+    host = json.loads(args.config.read_text())
     arms = {}
-    for path in args.robot_config:
-        profile = json.loads(path.read_text())
-        i = profile["robot_id"]
-        if type(i) is not int or i not in ARM_CPUS or i in arms:
-            parser.error(f"{path}: expected a unique robot_id of 0 or 1")
-        arms[i] = dict(robot_config(profile), robot_type=args.robot_type, **control)
-    return arms
+    for arm in host["robots"]:
+        i = arm["robot_id"]
+        if type(i) is not int or i < 0 or i in arms:
+            parser.error(f"Expected unique non-negative robot IDs, got {i!r}")
+        arms[i] = arm
+    if args.robot_ids is not None:
+        if len(set(args.robot_ids)) != len(args.robot_ids) or not set(args.robot_ids) <= arms.keys():
+            parser.error(f"Select unique IDs from {sorted(arms)}")
+        arms = {i: arms[i] for i in args.robot_ids}
+    if not arms:
+        parser.error("No robots configured")
+    return arms, host["network_interface"], host["irq_cpu"], args.control_config.resolve()
 
 
-def preflight(arms):
+def preflight(arms, irq_cpu):
     if any(p.is_dir() for p in CPUSET.iterdir()):
         sys.exit("Existing cpuset found. Leaving the host unchanged.")
-    if (CPUSET / "cpuset.cpus").read_text().strip() != "0-7":
-        sys.exit("Unexpected NUC CPU topology.")
+    host_cpus = set()
+    for span in (CPUSET / "cpuset.cpus").read_text().strip().split(","):
+        ids = span.split("-")
+        host_cpus.update(range(int(ids[0]), int(ids[-1]) + 1))
+    general = host_cpus.copy()
     ports, ips, devices = set(), set(), set()
-    for arm in arms.values():
-        device = Path(arm["gripper_comport"]).resolve()
+    for i, arm in arms.items():
+        cpus = arm["cpus"]
+        if (not cpus or any(type(cpu) is not int for cpu in cpus)
+                or len(set(cpus)) != len(cpus) or not general.issuperset(cpus)):
+            sys.exit(f"Invalid or overlapping CPUs for R{i}: {cpus}")
+        general.difference_update(cpus)
+        device = Path(arm["gripper_device"]).resolve()
         ip = arm["robot_ip"]
         for port in (arm["zerorpc_port"], arm["robot_port"], arm["gripper_port"]):
+            if type(port) is not int or not 1 <= port <= 65535:
+                sys.exit(f"Invalid port for R{i}: {port!r}")
             if port in ports:
                 sys.exit(f"Duplicate port: {port}")
             ports.add(port)
@@ -57,6 +69,10 @@ def preflight(arms):
         devices.add(device)
         if not device.is_char_device() or subprocess.run(["fuser", "-s", str(device)]).returncode == 0:
             sys.exit(f"Missing or busy: {device}")
+    if not general:
+        sys.exit("Reserve at least one CPU for general use")
+    if type(irq_cpu) is not int or irq_cpu not in general:
+        sys.exit("irq_cpu must be a general CPU")
     for line in subprocess.check_output(["ss", "-Htan"], text=True).splitlines():
         status, _, _, local, peer = line.split()[:5]
         if status != "TIME-WAIT" and (peer.rsplit(":", 1)[0] in ips or int(local.rsplit(":", 1)[1]) in ports):
@@ -65,10 +81,11 @@ def preflight(arms):
     for task in PROC.glob("[0-9]*/task/[0-9]*"):
         if (task / "exe").exists():
             try:
-                if len(os.sched_getaffinity(int(task.name))) != 8:
+                if os.sched_getaffinity(int(task.name)) != host_cpus:
                     sys.exit(f"Existing CPU pinning at {task}. Leaving it unchanged.")
             except ProcessLookupError:
                 pass
+    return {"general": sorted(general), **{f"r{i}": arm["cpus"] for i, arm in arms.items()}}
 
 
 def move(pid, target):
@@ -86,16 +103,26 @@ def change(path, value):
         path.write_text(value)
 
 
-def isolate(arms):
-    ethernet, = (PROC / "irq").glob("*/eno1")
-    general = sorted(set(range(8)).difference(*(ARM_CPUS[i] for i in arms)))
-    mask = sum(1 << cpu for cpu in general)
-    groups = {"general": general, **{f"r{i}": ARM_CPUS[i] for i in arms}}
+def cpu_mask(bits):
+    # Linux prints affinity masks in comma-separated 32-bit words.
+    words = [f"{(bits >> shift) & 0xffffffff:08x}" for shift in range(0, bits.bit_length(), 32)]
+    return ",".join(reversed(words)).lstrip("0")
+
+
+def isolate(groups, network_interface, irq_cpu):
+    irqs = [p.parent for p in (PROC / "irq").glob("*/*") if p.name == network_interface]
+    if len(irqs) != 1:
+        sys.exit(f"Expected one IRQ for {network_interface}, found {len(irqs)}")
+    ethernet = irqs[0]
+    mask = sum(1 << cpu for cpu in groups["general"])
+    general_mask = cpu_mask(mask)
+    mems = (CPUSET / "cpuset.mems").read_text().strip()
+    (STATE / "groups").write_text(" ".join(groups))
     (STATE / "restore").touch()
     for name, cpus in groups.items():
         group = CPUSET / f"{STATE.name}-{name}"
         group.mkdir()
-        (group / "cpuset.mems").write_text("0")
+        (group / "cpuset.mems").write_text(mems)
         (group / "cpuset.cpus").write_text(",".join(map(str, cpus)))
         (group / "cpuset.cpu_exclusive").write_text("1")
     # Move userspace, including init, so future children inherit general.
@@ -108,8 +135,8 @@ def isolate(arms):
     if irqbal:
         (STATE / "restore").write_text(f"irqbalance {irqbal}\n")
         os.kill(irqbal, signal.SIGSTOP)
-    change(PROC / "irq/default_smp_affinity", f"{mask:x}")
-    change(WORKQUEUE, f"{mask:x}")
+    change(PROC / "irq/default_smp_affinity", general_mask)
+    change(WORKQUEUE, general_mask)
     for line in (PROC / "interrupts").read_text().splitlines():
         num = line.partition(":")[0].strip()
         if not num.isdigit():
@@ -117,17 +144,17 @@ def isolate(arms):
         path = PROC / "irq" / num / "smp_affinity"
         if not path.exists():
             continue
-        if path.parent == ethernet.parent:
-            change(path, "20")  # eno1 on CPU 5
-        elif int(path.read_text(), 16) & ~mask:
+        if path.parent == ethernet:
+            change(path, cpu_mask(1 << irq_cpu))
+        elif int(path.read_text().replace(",", ""), 16) & ~mask:
             try:
-                change(path, f"{mask:x}")
+                change(path, general_mask)
             except OSError as error:
                 if error.errno not in (errno.EIO, errno.EINVAL, errno.EPERM):
                     raise  # Managed IRQs cannot be moved.
-    if (ethernet.parent / "smp_affinity_list").read_text().strip() != "5":
-        sys.exit("Failed to assign eno1 to CPU 5.")
-    print(f"CPU sets: {groups} | eno1 IRQ 5")
+    if (ethernet / "smp_affinity_list").read_text().strip() != str(irq_cpu):
+        sys.exit(f"Failed to assign {network_interface} to CPU {irq_cpu}.")
+    print(f"CPU sets: {groups} | {network_interface} IRQ {irq_cpu}")
 
 
 def cleanup():
@@ -136,7 +163,7 @@ def cleanup():
     if not saved.exists():
         return
     errors = []
-    for name in ("r0", "r1", "general"):
+    for name in (STATE / "groups").read_text().split():
         group = CPUSET / f"{STATE.name}-{name}"
         if not group.exists():
             continue
@@ -175,36 +202,43 @@ def start(name, args):
                                 start_new_session=True)
 
 
-def run(arms):
+def run(arms, network_interface, irq_cpu, control_config):
     from polymetis.utils.data_dir import BUILD_DIR
 
     user = pwd.getpwuid(int(os.environ["DROID_UID"]))
     supervisor = int(os.environ["DROID_SUPERVISOR"])
-    preflight(arms)
-    isolate(arms)
+    groups = preflight(arms, irq_cpu)
+    # Validate each server command as its actual user before changing the host.
+    servers = {}
+    for i, arm in arms.items():
+        command = [
+            "setpriv", f"--reuid={user.pw_uid}", f"--regid={user.pw_gid}", "--init-groups",
+            "env", f"HOME={user.pw_dir}", sys.executable, "-u", SERVER / "run_server.py",
+            "--control-config", control_config, "--robot-type", arm["robot_type"],
+            "--zerorpc-port", str(arm["zerorpc_port"]), "--robot-port", str(arm["robot_port"]),
+            "--gripper-port", str(arm["gripper_port"]),
+        ]
+        subprocess.run([*command, "--check-config"], check=True)
+        servers[f"droid{i}"] = command
+    isolate(groups, network_interface, irq_cpu)
     (STATE / "native").symlink_to(BUILD_DIR)
     children = {}
-    launchers = REPO / "droid/franka"
     for i, arm in arms.items():
         for exe in ("run_server", "franka_panda_client"):
-            (STATE / f"r{i}-{exe}").symlink_to(REPO / "scripts/server/launch.sh")
+            (STATE / f"r{i}-{exe}").symlink_to(LOCAL / "launch.sh")
         children[f"gripper{i}"] = start(f"gripper{i}", [
-            launchers / "launch_gripper.sh", sys.executable, arm["gripper_comport"], str(arm["gripper_port"]),
+            SERVER / "launch_gripper.sh", sys.executable, arm["gripper_device"], str(arm["gripper_port"]),
             f"hydra.run.dir={STATE}/grip{i}",
         ])
         children[f"arm{i}"] = start(f"arm{i}", [
-            launchers / "launch_robot.sh", sys.executable, arm["robot_ip"], str(arm["robot_port"]), arm["robot_type"],
+            SERVER / "launch_robot.sh", sys.executable, arm["robot_ip"], str(arm["robot_port"]), arm["robot_type"],
             f"server_exec={STATE}/r{i}-run_server",
             f"robot_client.executable_cfg.exec={STATE}/r{i}-franka_panda_client",
             f"hydra.run.dir={STATE}/arm{i}-hydra",
         ])
         print(f"Starting R{i} on {arm['robot_ip']} ...")
-    for i, arm in arms.items():
-        children[f"droid{i}"] = start(f"droid{i}", [
-            "setpriv", f"--reuid={user.pw_uid}", f"--regid={user.pw_gid}", "--init-groups",
-            "env", f"HOME={user.pw_dir}", sys.executable, "-u", "-m", "scripts.server.isolated", "serve",
-            json.dumps(arm),
-        ])
+    for name, command in servers.items():
+        children[name] = start(name, command)
     monitor(arms, children, supervisor)
 
 
@@ -246,13 +280,11 @@ def monitor(arms, children, supervisor):
 
 if __name__ == "__main__":
     mode, *args = sys.argv[1:]
-    if mode == "serve":
-        serve(**json.loads(args[0]), external_controllers=True)
-    elif mode == "run":
-        arms = configuration(args)
+    if mode == "run":
+        config = configuration(args)
         if os.geteuid() != 0 or not os.environ.get("INVOCATION_ID"):
             sys.exit("Use launch.sh to start the systemd unit")
-        run(arms)
+        run(*config)
     elif mode == "cleanup":
         if os.geteuid() != 0 or not os.environ.get("INVOCATION_ID"):
             sys.exit("Cleanup requires the systemd unit")

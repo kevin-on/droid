@@ -67,7 +67,6 @@ export ROOT_DIR=$(git rev-parse --show-toplevel)
 export NUC_IP=$nuc_ip
 export ROBOT_IP=$robot_ip
 export LAPTOP_IP=$laptop_ip
-export SUDO_PASSWORD=$sudo_password
 export ROBOT_TYPE=$robot_type
 export ROBOT_SERIAL_NUMBER=$robot_serial_number
 export HAND_CAMERA_ID=$hand_camera_id
@@ -91,7 +90,7 @@ if [ "$first_time" = "yes" ]; then
 
         DOCKER_COMPOSE_DIR="$ROOT_DIR/.docker/nuc"
         DOCKER_COMPOSE_FILE="$DOCKER_COMPOSE_DIR/docker-compose-nuc.yaml"
-        cd $DOCKER_COMPOSE_DIR && docker-compose -f $DOCKER_COMPOSE_FILE build
+        cd $DOCKER_COMPOSE_DIR && docker compose -f $DOCKER_COMPOSE_FILE build setup_nuc
 fi
 
 # find ethernet interface on device
@@ -120,8 +119,8 @@ nmcli connection up "nuc_static"
 
 echo "Static IP configuration complete for interface $interface_name."
 
-# run control server container
-echo -e "8. run control server \n"
+# run the robot controller, gripper controller, and RPC server
+echo -e "8. run controllers and RPC server \n"
 
 DOCKER_COMPOSE_FILE="$(git rev-parse --show-toplevel)/.docker/nuc/docker-compose-nuc.yaml"
 docker compose -f $DOCKER_COMPOSE_FILE up -d

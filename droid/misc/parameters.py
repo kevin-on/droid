@@ -5,7 +5,6 @@ from cv2 import aruco
 nuc_ip = ""
 robot_ip = ""
 laptop_ip = ""
-sudo_password = ""
 robot_type = ""  # 'panda' or 'fr3'
 robot_serial_number = ""
 
