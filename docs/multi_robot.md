@@ -41,7 +41,7 @@ including when launched through sudo. They do not activate another Conda environ
 `DROID_SUDO_PASSWORD` is local environment configuration when sudo requires a
 password. It is sent through stdin. Keep it out of robot JSON and Git.
 The server can also use an existing local sudo policy. No password is needed
-for `launch_controller=False` attachment.
+to attach to running controllers.
 
 Existing explicit CLI arguments remain available and override JSON values.
 `--port` aliases `--zerorpc-port`, and `--gripper-device` aliases
@@ -69,9 +69,14 @@ The workstation `RobotEnv` default remains 30 Hz and EXPO's task configuration
 continues to set the rollout frequency. These values are separate from
 Polymetis's 1 kHz torque loop.
 
-Starting the ZeroRPC server does not start robot controllers. A remote
-`RobotEnv` normally starts them. `launch_controller=False` attaches to the
-existing arm and gripper servers without resetting the robot.
+The isolated NUC launcher owns the arm and gripper controllers. Pass R0 alone
+or R0 followed by R1 to `launch_two_robots_isolated.sh --robot-config` with
+the shared `--control-config`. Remote `RobotEnv` and `ServerInterface` clients
+attach to running controllers by default.
+
+For a standalone ZeroRPC server started with `launch_server.sh`, explicitly use
+`RobotEnv(launch_controller=True)` or `ServerInterface(launch=True)` if the
+client should start the controllers.
 
 Each `FrankaRobot` stops only the process groups it started. Externally started
 controllers can be reused through attachment. The per-port output files,

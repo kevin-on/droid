@@ -22,11 +22,12 @@ def definition(name, namespace):
     return namespace[name]
 
 
-def test_launches_use_shared_configs_and_session_owned_native_processes(tmp_path, monkeypatch):
+@pytest.mark.parametrize('count', [1, 2])
+def test_launches_use_shared_configs_and_session_owned_native_processes(tmp_path, monkeypatch, count):
     robots = [dict(robot_server_port=4242 + i, robot_ip=f"172.16.0.{2 + i}",
                    robot_port=50055 - 4 * i, gripper_port=50054 - 2 * i,
-                   gripper_device=f"/dev/serial/by-id/gripper-{i}") for i in range(2)]
-    paths = [tmp_path / f"robot-{i}.json" for i in range(2)]
+                   gripper_device=f"/dev/serial/by-id/gripper-{i}") for i in range(count)]
+    paths = [tmp_path / f"robot-{i}.json" for i in range(count)]
     for path, robot in zip(paths, robots):
         path.write_text(json.dumps(robot))
     control_path = ROOT / "config/control/experiment.json"
@@ -56,6 +57,7 @@ def test_launches_use_shared_configs_and_session_owned_native_processes(tmp_path
     run = definition("run", namespace)
     with pytest.raises(CommandsBuilt):
         run()
+    assert set(commands) == {f'{kind}{i}' for i in range(count) for kind in ('arm', 'gripper', 'droid')}
     assert Path(os.readlink(state / "native")) == tmp_path / "build"
     for i, robot in enumerate(robots):
         arm = commands[f"arm{i}"]
@@ -72,6 +74,14 @@ def test_launches_use_shared_configs_and_session_owned_native_processes(tmp_path
         assert json.loads(rpc[-1]) == dict(robot_ip=robot["robot_ip"], robot_port=robot["robot_port"],
                                            gripper_comport=robot["gripper_device"],
                                            gripper_port=robot["gripper_port"], **load_control_config(control_path))
+
+
+def test_cpu_layout():
+    layout = definition('cpu_layout', dict(normal='general', r0='r0', r1='r1'))
+    assert layout(1) == ({'general': '0-1,3-5,7', 'r0': '2,6'}, 'bb')
+    assert layout(2) == ({'general': '0-1,4-5', 'r0': '2,6', 'r1': '3,7'}, '33')
+    with pytest.raises(ValueError):
+        layout(3)
 
 
 def test_cleanup_restores_saved_settings_in_reverse_order(tmp_path):

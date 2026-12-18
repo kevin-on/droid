@@ -78,16 +78,17 @@ from pathlib import Path
 mode, script, state, root = sys.argv[1], *map(Path, sys.argv[2:5])
 repo = script.resolve().parents[2]
 normal, r0, r1 = [root / (state.name + '-' + tag) for tag in ('general', 'r0', 'r1')]
-groups = {normal: '0-1,4-5', r0: '2,6', r1: '3,7'}
 saved = state / 'restore'
 python = os.environ['DROID_PYTHON']
 
 
 def configuration():
-    parser = argparse.ArgumentParser(description='Run two DROID arms with NUC CPU isolation.')
-    parser.add_argument('--robot-config', required=True, nargs=2, metavar=('R0', 'R1'))
+    parser = argparse.ArgumentParser(description='Run R0 or R0 and R1 with NUC CPU isolation.')
+    parser.add_argument('--robot-config', required=True, nargs='+', metavar='CONFIG', help='R0, optionally followed by R1')
     parser.add_argument('--control-config', required=True)
     args = parser.parse_args(sys.argv[5:])
+    if len(args.robot_config) not in (1, 2):
+        parser.error('Expected R0 or R0 followed by R1')
     from droid.misc.control_config import load_control_config
     control = load_control_config(args.control_config)
     arms = []
@@ -174,7 +175,16 @@ def preflight():
                 pass
 
 
+def cpu_layout(count):
+    if count == 1:
+        return {normal: '0-1,3-5,7', r0: '2,6'}, 'bb'
+    if count == 2:
+        return {normal: '0-1,4-5', r0: '2,6', r1: '3,7'}, '33'
+    raise ValueError('Expected one or two robots')
+
+
 def isolate():
+    groups, general_mask = cpu_layout(len(arms))
     ethernet, = Path('/proc/irq').glob('*/eno1')
     saved.touch()
     for group, mask in groups.items():
@@ -192,8 +202,8 @@ def isolate():
     if irqbal:
         saved.write_text(f'irqbalance {irqbal}\n')
         os.kill(irqbal, signal.SIGSTOP)
-    change(Path('/proc/irq/default_smp_affinity'), '33')
-    change(Path('/sys/devices/virtual/workqueue/cpumask'), '33')
+    change(Path('/proc/irq/default_smp_affinity'), general_mask)
+    change(Path('/sys/devices/virtual/workqueue/cpumask'), general_mask)
     for line in Path('/proc/interrupts').read_text().splitlines():
         num = line.split(':')[0].strip()
         if not num.isdigit():
@@ -204,15 +214,15 @@ def isolate():
             continue
         if irq == ethernet.parent:
             change(mask, '20')  # CPU 5
-        elif int(mask.read_text(), 16) & 0xcc:
+        elif int(mask.read_text(), 16) & ~int(general_mask, 16):
             try:
-                change(mask, '33')
+                change(mask, general_mask)
             except OSError as e:
                 if e.errno not in (errno.EIO, errno.EINVAL, errno.EPERM):
                     raise  # Managed IRQs cannot be moved.
     if (ethernet.parent / 'smp_affinity_list').read_text().strip() != '5':
         sys.exit('Failed to assign eno1 to CPU 5.')
-    print('CPU sets: R0 2,6 | R1 3,7 | general 0,1,4,5 | eno1 IRQ 5')
+    print('CPU sets:', ' | '.join(f'{g.name} {cpus}' for g, cpus in groups.items()), '| eno1 IRQ 5')
 
 # Each server attaches once. The systemd unit owns the controllers;
 # RPC clients must not restart or stop them independently.
@@ -225,7 +235,7 @@ class ManagedRobot(FrankaRobot):
         self.get_robot_state()
 
     def kill_controller(self):
-        raise RuntimeError('Use Ctrl+C in the two-robot launcher.')
+        raise RuntimeError('Use Ctrl+C in the isolated launcher.')
 
     def launch_robot(self):
         if not hasattr(self, '_robot'):
@@ -293,19 +303,20 @@ def run():
     deadline = time.monotonic() + 45
     while True:
         check()
-        if all((state / f'droid{i}').read_bytes().endswith(b'Ready\n') for i in (0, 1)):
+        if all((state / f'droid{i}').read_bytes().endswith(b'Ready\n') for i in range(len(arms))):
             break
         if time.monotonic() > deadline:
             for name in children:
                 print(name, (state / name).read_text(errors='replace')[-360:])
             sys.exit('Robot startup timed out.')
         time.sleep(.25)
-    for g in (r0, r1):
+    for g in (r0, r1)[:len(arms)]:
         names = {Path('/proc', pid, 'comm').read_text().strip()
                  for pid in (g / 'cgroup.procs').read_text().split()}
         if not {'run_server', 'franka_panda_cl'} <= names:
             sys.exit('Controller cpuset mismatch: ' + g.name)
-    print(f'Ready | R0 :{arms[0][0]} | R1 :{arms[1][0]} | Ctrl+C to stop both and restore CPU settings.')
+    ports = ' | '.join(f'R{i} :{arm[0]}' for i, arm in enumerate(arms))
+    print(f'Ready | {ports} | Ctrl+C to stop and restore CPU settings.')
     while True:
         check()
         time.sleep(1)
@@ -317,7 +328,7 @@ elif mode == 'run':
     try:
         run()
     except KeyboardInterrupt:
-        print('Stopping both robots...')
+        print('Stopping robot session...')
 else:
     sys.exit('Unknown mode')
 PY

@@ -287,8 +287,12 @@ def test_existing_gripper_tuning_is_preserved(hardware):
         hardware.cls(gripper_comport="/dev/A", gripper_device="/dev/B")
 
 
-@pytest.mark.parametrize("launch,expected", [(False, ["attach"]), (True, ["start", "attach"])])
-def test_rpc_routing_and_attach_mode(launch, expected):
+@pytest.mark.parametrize("options,expected", [
+    ({}, ["attach"]),
+    ({"launch": False}, ["attach"]),
+    ({"launch": True}, ["start", "attach"]),
+])
+def test_rpc_routing_and_attach_mode(options, expected):
     events, endpoints, heartbeats = [], [], []
     rpc = SimpleNamespace(connect=endpoints.append, launch_controller=lambda: events.append("start"),
                           launch_robot=lambda: events.append("attach"))
@@ -300,7 +304,7 @@ def test_rpc_routing_and_attach_mode(launch, expected):
     namespace = dict(zerorpc=SimpleNamespace(Client=client), time=SimpleNamespace(sleep=lambda _: None))
     namespace["attempt_n_times"] = load_definition("droid/misc/server_interface.py", "attempt_n_times", namespace)
     cls = load_definition("droid/misc/server_interface.py", "ServerInterface", namespace)
-    cls("172.16.0.1", 4243, launch=launch)
+    cls("172.16.0.1", 4243, **options)
     assert endpoints == ["tcp://172.16.0.1:4243"]
     assert heartbeats == [30] and events == expected
 
@@ -351,7 +355,7 @@ def environment_class():
 
 def test_environment_routes_selected_robot_and_wrist_calibration():
     cls, connections, readers = environment_class()
-    env = cls(robot_server_port=4243, launch_controller=False,
+    env = cls(robot_server_port=4243,
               camera_serials=[21, 22], wrist_camera_serial="22", camera_kwargs={"static_camera": {"depth": False}})
     assert connections == [dict(ip_address="172.16.0.1", port=4243, launch=False)]
     assert readers == [(({"static_camera": {"depth": False}}, ["21", "22"], "22"), {"camera_views": None})]

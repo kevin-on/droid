@@ -26,7 +26,7 @@ class RobotEnv(gym.Env):
         server_port=4242,
         robot_server_ip=nuc_ip,
         robot_server_port=None,
-        launch_controller=True,
+        launch_controller=False,
         camera_serials=None,
         wrist_camera_serial=hand_camera_id,
         camera_views=None,
