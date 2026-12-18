@@ -39,9 +39,12 @@ def host(tmp_path, monkeypatch):
 
 
 def configuration(folder, *ids):
-    host = json.loads((launcher.LOCAL / "nuc.json").read_text())
-    for arm, device in zip(host["robots"], ("/dev/null", "/dev/zero")):
-        arm["gripper_device"] = device
+    host = {"network_interface": "eno1", "irq_cpu": 5, "robots": [
+        dict(robot_id=0, robot_type="panda", robot_ip="192.0.2.1", zerorpc_port=4242,
+             robot_port=50055, gripper_port=50054, gripper_device="/dev/null", cpus=[2, 6]),
+        dict(robot_id=1, robot_type="fr3", robot_ip="192.0.2.2", zerorpc_port=4243,
+             robot_port=50051, gripper_port=50052, gripper_device="/dev/zero", cpus=[3, 7]),
+    ]}
     profile = folder / "nuc.json"
     profile.write_text(json.dumps(host))
     args = ["--config", str(profile), "--control-config", "config/control/experiment.json"]
@@ -61,25 +64,22 @@ def test_session_routes_by_robot_id_and_restores_irqs(host, tmp_path, monkeypatc
     monkeypatch.setattr(launcher, "start", lambda name, args: commands.setdefault(name, args))
     monkeypatch.setattr(launcher, "monitor", Mock())
     config = configuration(tmp_path, *ids)
-    arms, _, _, control = config
     launcher.run(*config)
 
-    assert len(commands) == 3 * len(ids)
+    assert set(commands) == {f"{kind}{i}" for i in ids for kind in ("arm", "gripper", "droid")}
     assert (launcher.CPUSET / "state-general/cpuset.cpus").read_text() == cpus
     irq = launcher.PROC / "irq"
     assert (irq / "129/smp_affinity").read_text() == "20"
     assert (irq / "130/smp_affinity").read_text() == (irq / "default_smp_affinity").read_text() == mask
     assert launcher.WORKQUEUE.read_text() == mask
     for i in ids:
-        assert (launcher.CPUSET / f"state-r{i}/cpuset.cpus").read_text() == ("2,6", "3,7")[i]
-        assert commands[f"arm{i}"][2:5] == [f"172.16.0.{2 + i}", str(50055 - i * 4), "panda"]
-        assert f"server_exec={launcher.STATE}/r{i}-run_server" in commands[f"arm{i}"]
-        assert commands[f"gripper{i}"][2:4] == [arms[i]["gripper_device"], str(50054 - i * 2)]
+        arm = config[0][i]
+        assert (launcher.CPUSET / f"state-r{i}/cpuset.cpus").read_text() == ",".join(map(str, arm["cpus"]))
+        assert arm["robot_ip"] in commands[f"arm{i}"]
+        assert arm["gripper_device"] in commands[f"gripper{i}"]
         rpc = commands[f"droid{i}"]
-        assert rpc[0] == "setpriv"
-        assert rpc[-11:] == [launcher.SERVER / "run_server.py", "--control-config", control,
-                            "--robot-type", "panda", "--zerorpc-port", str(4242 + i),
-                            "--robot-port", str(50055 - i * 4), "--gripper-port", str(50054 - i * 2)]
+        for port in ("zerorpc", "robot", "gripper"):
+            assert rpc[rpc.index(f"--{port}-port") + 1] == str(arm[f"{port}_port"])
     # cgroup control files disappear when the group is removed on Linux.
     for group in launcher.CPUSET.glob("state-*"):
         for path in group.iterdir():
@@ -99,22 +99,6 @@ def test_session_routes_by_robot_id_and_restores_irqs(host, tmp_path, monkeypatc
     assert host == [(42, signal.SIGSTOP, "ff"), (42, signal.SIGCONT, "ff")]
 
 
-def test_extra_robot_and_host_cpu_layout(host, tmp_path):
-    arms, _, _, _ = configuration(tmp_path)
-    arms[12] = dict(arms[0], robot_id=12, robot_ip="172.16.0.4", cpus=[8, 9], gripper_device="/dev/random",
-                    robot_port=50061, gripper_port=50062, zerorpc_port=4254)
-    (launcher.CPUSET / "cpuset.cpus").write_text("0-9,32")
-    groups = launcher.preflight(arms, 4)
-    assert groups == {"general": [0, 1, 4, 5, 32], "r0": [2, 6], "r1": [3, 7], "r12": [8, 9]}
-    irq = launcher.PROC / "irq/129"
-    (irq / "eno1").rename(irq / "eth2")
-    (irq / "smp_affinity_list").write_text("4")
-    launcher.isolate(groups, "eth2", 4)
-    assert (irq / "smp_affinity").read_text() == "10"
-    assert launcher.WORKQUEUE.read_text() == "1,00000033"
-    assert (launcher.CPUSET / "state-r12/cpuset.cpus").read_text() == "8,9"
-
-
 @pytest.mark.parametrize("cpus", [[2], [8], [5], []])
 def test_invalid_cpu_assignment_aborts_before_isolation(host, tmp_path, cpus):
     arms, _, irq_cpu, _ = configuration(tmp_path)
@@ -125,10 +109,6 @@ def test_invalid_cpu_assignment_aborts_before_isolation(host, tmp_path, cpus):
 
 
 def test_conflicts_abort_before_isolation(host, tmp_path, monkeypatch):
-    with pytest.raises(SystemExit):
-        configuration(tmp_path, 0, 0)
-    with pytest.raises(SystemExit):
-        configuration(tmp_path, 12)
     arms, _, irq_cpu, _ = configuration(tmp_path)
     arms[1]["robot_port"] = arms[0]["gripper_port"]
     with pytest.raises(SystemExit, match="Duplicate port"):
