@@ -99,6 +99,19 @@ def cameras(monkeypatch):
     return loaded[0].ZedCamera, loaded[-1].RobotEnv, Camera
 
 
+def test_preflight_reports_only_available_serials_without_opening_cameras(cameras, monkeypatch):
+    from droid.camera_utils.camera_readers.zed_camera import available_zed_serials, sl
+
+    _, _, sdk = cameras
+    monkeypatch.setattr(sl, "CAMERA_STATE", SimpleNamespace(AVAILABLE=1), raising=False)
+    monkeypatch.setattr(sdk, "get_device_list", lambda: [
+        SimpleNamespace(serial_number=38651013, camera_state=1),
+        SimpleNamespace(serial_number=15577469, camera_state=0),
+    ])
+    assert available_zed_serials() == {"38651013"}
+    assert not sdk.opened
+
+
 @pytest.mark.parametrize("eyes", [("left", "right"), ("right", "left")])
 def test_requested_capture_settings_and_only_selected_eyes(cameras, eyes):
     _, RobotEnv, SDK = cameras

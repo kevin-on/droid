@@ -1,5 +1,6 @@
 """Real capture threads with controlled camera reads; no SDK or robot hardware."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import importlib.util
 import json
 from pathlib import Path
@@ -58,6 +59,7 @@ def reader(monkeypatch):
 
     zed = ModuleType("droid.camera_utils.camera_readers.zed_camera")
     zed.gather_zed_cameras = lambda *_: list(cameras.values())
+    zed.zed_init_lock = nullcontext
     info = ModuleType("droid.camera_utils.info")
     info.get_camera_type = lambda _: "varied_camera"
     monkeypatch.setitem(sys.modules, zed.__name__, zed)

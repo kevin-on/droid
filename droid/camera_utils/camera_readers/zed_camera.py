@@ -1,4 +1,8 @@
+from contextlib import contextmanager
 from copy import deepcopy
+import fcntl
+import os
+import tempfile
 
 import cv2
 import numpy as np
@@ -10,6 +14,20 @@ try:
     import pyzed.sl as sl
 except ModuleNotFoundError:
     print("WARNING: You have not setup the ZED cameras, and currently cannot use them")
+
+
+@contextmanager
+def zed_init_lock():
+    lock_path = os.path.join(tempfile.gettempdir(), f"droid-zed-init-{os.getuid()}.lock")
+    with open(lock_path, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def available_zed_serials():
+    with zed_init_lock():
+        return {str(camera.serial_number) for camera in sl.Camera.get_device_list()
+                if camera.camera_state == sl.CAMERA_STATE.AVAILABLE}
 
 
 def gather_zed_cameras(camera_serials=None, wrist_camera_serial=None):

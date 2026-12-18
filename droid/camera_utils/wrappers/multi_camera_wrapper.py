@@ -1,12 +1,10 @@
-import fcntl
 import os
-import tempfile
 import threading
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from droid.camera_utils.camera_readers.zed_camera import gather_zed_cameras
+from droid.camera_utils.camera_readers.zed_camera import gather_zed_cameras, zed_init_lock
 from droid.camera_utils.info import get_camera_type
 from droid.misc.time import time_ms
 
@@ -38,9 +36,7 @@ class MultiCameraWrapper:
             camera_serials = list(views)
         # Enumeration probes USB devices too; serialize discovery and opening
         # across the two client processes, even though their serials differ.
-        lock_path = os.path.join(tempfile.gettempdir(), f"droid-zed-init-{os.getuid()}.lock")
-        with open(lock_path, "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with zed_init_lock():
             zed_cameras = gather_zed_cameras(camera_serials, wrist_camera_serial)
             self.camera_dict = {cam.serial_number: cam for cam in zed_cameras}
 
